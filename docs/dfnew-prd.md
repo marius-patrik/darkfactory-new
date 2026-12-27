@@ -431,6 +431,8 @@ a new ID superseding the old.
 
 ### 7.4 P3 — Fleet + dashboard surface
 
+> **PROVISIONAL-UNTIL-P0-EVIDENCE** (rot freeze 2026-12-28, paper fix 7): requirements below are design intent, not commitments, until P0 evidence + Patrik re-tap (gate in `dfnew-adr-04-surfaces-selfhost.md` banner).
+
 - **REQ-P3-01 (M)** Fleet reconcile isolates per repo: empty /
   archived / no-ref repos classified `ineligible-empty` /
   `ineligible-archived` with reason, never crash the batch;
@@ -467,6 +469,8 @@ a new ID superseding the old.
   instability cannot block the factory (risk R4).
 
 ### 7.5 P4 — Self-hosting (the seed closes)
+
+> **PROVISIONAL-UNTIL-P0-EVIDENCE** (rot freeze 2026-12-28, paper fix 7): requirements below are design intent, not commitments, until P0 evidence + Patrik re-tap (gate in `dfnew-adr-04-surfaces-selfhost.md` banner).
 
 - **REQ-P4-01 (M)** Factory PRD v2, written in its own PRD
   format, covers P0–P3 as-built; reconciler diff vs the running

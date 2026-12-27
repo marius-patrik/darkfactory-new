@@ -34,15 +34,24 @@ merge/publish/spend human-only — no such registry function exists.
 4. Stack Bun/TS now, executor isolated for Rust port; trigger defined, not date.
 5. Slop seams conditional on slop ADR approval; P0 does not depend on slop.
 
-## Approval order for Patrik
+## Approval order for Patrik — SUPERSEDED list
+
+**SUPERSEDED as a tap list (2026-12-28, r5 §3 fix 1): do not tap from here. The one canonical tap list is `slop-alignment-index.md` §2 (20 taps, build gate = tap 14).** Below is provenance only.
+
+Dfnew groups map to canonical taps 6 (DF-001..021), 15
+(DF-101..113 + wholesale), 16 (DF-201..209), 7/12/17 (DF-301/302/
+304–307), 18 (DF-303 last). Original groups, provenance only:
 1. DF-001..021 truth kernel (blocks P0) — esp. categories+freshness, scope labels
 2. DF-101..113 PRD/gates — esp. seed PRD scope P0–P1 exact + STAGE (recommended)
 3. DF-201..209 execution — esp. local-model hardware (s002 no-POST), cap numbers
-4. DF-301/302/304/305/306/307 surfaces/fleet/self-host/maturita/migration
+4. DF-301 surfaces; **DF-302/304/305/306/307 PROVISIONAL-UNTIL-P0-EVIDENCE**
+   (rot freeze 2026-12-28, paper fix 7 — banner + unfreeze gate in
+   `dfnew-adr-04-surfaces-selfhost.md`; re-tap only against P0 as-built.
+   Hidden_files only until Patrik-approved repo sync.)
 5. DF-303 slop seams last, with slop approval
 6. PRD + contracts + scaffold wholesale after ADRs
 
-## Open decisions (blocking order)
+## Open decisions (inventory; tap order = canonical index §2)
 1. Claim categories v1 incl. `kernel`? freshness 7d/30d/24h? (P0)
 2. Scope labels: five vs binary packaging/live (P0)
 3. Seed PRD scope (P1)
@@ -54,5 +63,6 @@ merge/publish/spend human-only — no such registry function exists.
    PGlite vs server Postgres day one, vault, designated humans beyond Patrik
 
 ## Impasse
-Alignment done to design level. Next step is Patrik approving ADRs one by one;
-no build before that, mirroring slop gate.
+Alignment done to design level. Next step is Patrik tapping the
+canonical list (`slop-alignment-index.md` §2); no build before that,
+mirroring slop gate.

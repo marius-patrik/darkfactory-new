@@ -27,6 +27,27 @@ locked decisions) > factory design (schema/INV-F) > this file
 (surface/self-hosting decisions) > slop index (only for slop-internal
 shapes, only after its own ratification).
 
+
+> **PROVISIONAL-UNTIL-P0-EVIDENCE (ADR rot freeze, 2026-12-28, paper
+> fix 7): DF-302, DF-304, DF-305, DF-306, DF-307.** These are P3/P4
+> (fleet/Dockflow/self-host/migration) and maturita-evidence designs
+> specified before P0 truth-kernel evidence exists (adversarial-r4
+> §3.13/P1). Provisional means: no build, no schedule commitment, no
+> public claim, no downstream ADR may treat their shapes as settled.
+> Unfreeze gate, per ADR: P0 negative tests green (mock/local
+> evidence cannot issue a live claim, ledger replay hash-equal) +
+> Patrik re-tap of that ADR against P0 as-built; until both, edits
+> are allowed but ratification is not. DF-301/DF-303 are not frozen
+> by this banner (301 is P0-adjacent foundation; 303 already
+> conditional on slop approval). DF-306 exception: its honesty
+> rules (claim ladder, recorded-reality, scope declaration) are
+> adopted as maturita discipline in `maturita-arc-unified-r4.md` /
+> `slop-only-fallback-arc-r6-2026-12-28.md` regardless of freeze;
+> only DF-306 implementation claims are provisional. **Repo-copy
+> warning:** this banner is in hidden_files only; the public
+> darkfactory-new repo copy is unmarked until a sync push Patrik
+> approves — do not cite the repo copy as frozen.
+
 ---
 
 ## DF-301 — Surfaces and human/agent parity: one registry, seven projections, default-deny writes
@@ -192,6 +213,8 @@ footnote (slop §3.4 dead-exposure rule).
 ---
 
 ## DF-302 — Dockflow contract: panel as client, contract before code, coordinate-only
+
+> **Status: PROVISIONAL-UNTIL-P0-EVIDENCE** (rot freeze 2026-12-28; see banner at top of file for unfreeze gate).
 
 ### Context
 
@@ -461,6 +484,8 @@ refusal-over-silent-loss, dead-parameter/dead-surface detectors.
 
 ## DF-304 — Fleet isolation: per-repo fail-closed, honest n/N, no batch poisoning (#2727)
 
+> **Status: PROVISIONAL-UNTIL-P0-EVIDENCE** (rot freeze 2026-12-28; see banner at top of file for unfreeze gate).
+
 ### Context
 
 #2727 lesson: empty/archived/no-ref repos and per-repo conflicts
@@ -581,6 +606,8 @@ readback with receipt digests (plan P2.13).
 ---
 
 ## DF-305 — Self-hosting: definition, claim ladder, P4 gates
+
+> **Status: PROVISIONAL-UNTIL-P0-EVIDENCE** (rot freeze 2026-12-28; see banner at top of file for unfreeze gate).
 
 ### Context
 
@@ -713,6 +740,8 @@ be small, real, boring (plan §2.18).
 
 ## DF-306 — Maturita evidence: demo arc, evidence packet, fallback honesty (#2718)
 
+> **Status: PROVISIONAL-UNTIL-P0-EVIDENCE** (rot freeze 2026-12-28; see banner at top of file for unfreeze gate).
+
 ### Context
 
 Old DarkFactory paper is finished and stays pinned as maturita
@@ -832,6 +861,8 @@ date is an open Patrik decision (plan §9.6).
 ---
 
 ## DF-307 — Migration from old DarkFactory: keep / adapt / drop, no fork-and-patch
+
+> **Status: PROVISIONAL-UNTIL-P0-EVIDENCE** (rot freeze 2026-12-28; see banner at top of file for unfreeze gate).
 
 ### Context
 
