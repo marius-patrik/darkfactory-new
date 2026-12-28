@@ -1,502 +1,451 @@
-# darkfactory-new contracts — exact schemas (pre-build, 2026-12-27)
+# darkfactory-new contracts — exact schemas (pre-build, r6 2026-12-28)
 
 Status: **contract only. Nothing built, nothing authorized.**
-Substrate annex `substrate/1` applied on paper 2026-12-28
-(`substrate-annex-substrate1-2026-12-28.md`, proposed, tap 5):
-§0.3 hash/canonical, §5 `slop-verify` reserved + producer mapping,
-§6 ledger genesis/digest/append law, §9 registry/envelope, §12
-exit picks. Scope/subject/freshness model (binary here vs ADR-01
-five labels) is **open, tap 6** — not decided by the annex pass.
-Companion: `dfnew-prd.md` (scope/requirements; REQ/AC IDs cited
-here). Sources: `darkfactory-factory-design-2026-12-27.md` §3–§7
-(Postgres schema, events, state machines, registry),
-`darkfactory-fix.md` §2 (claim/evidence model, tests 1–20),
-`darkfactory-new-plan-2026-12-27.md` (phases, locked decisions),
-`slop-contracts.md` (format/conventions only).
-Scope = P0–P4 records. Anything outside a closed enum here is
-refused, never approximated. Where sources left a choice open,
-this file decides for v1 and marks it **[v1-decision]**; changing
-it later = schema version bump (§0.4). `[v1-decision]` ≠ Patrik
-ratification — open decisions are PRD §12.
+r6 truth harmonization applied (r5 adversarial A §3/§6): this file is
+amended to ADR-01 (`dfnew-adr-01-truth-kernel.md`), which is canonical
+for truth semantics; contracts is its schema projection. Binary scope,
+`kernel-internal`, count-based independence, homebrew hashing, and
+JSONB-only storage are deleted. †rules where contracts was stricter
+(`allowed_events`, `requires_sbom_clean`, all-evidence-pass,
+idempotency-required-for-actions, self-grant refusal, exit codes,
+dead-exposure load error, exposed-set hash, strict versioning) are
+kept and imported into ADR-01.
+**Open Patrik tap (not scoped down):** live/`governed-e2e`/`web-ux`
+issuability solo (ADR DF-007 P0-4 options a/b/c) — as written those
+categories are specified but unissuable with one designated human.
+Also tap: five-label/category table ratification incl. `packaging`
+strength, anchor signing mechanism, storage mode after PGlite spike.
+Companion: `dfnew-prd.md`. Scope = P0–P4 records. Anything outside a
+closed enum here is refused, never approximated. `[v1-decision]` ≠
+Patrik ratification.
 
 Notation: TypeScript-flavoured schema text. `?` = optional field,
 absent never `null` unless typed `| null`. Every object is
 `additionalProperties: false`. Zod is the implementation source:
-one registry → TS types + JSON Schema + DB checks (PRD §5.1);
-this file is the normative shape that registry must generate.
-Postgres mapping: factory design §3 tables; JSONB columns carry
-exactly these shapes with a `schema_version int` sibling.
+one registry → TS types + JSON Schema + DB checks; this file is the
+normative shape that registry must generate. Postgres mapping is
+ADR DF-015: **canonical bytes (`*_canonical bytea`) are stored and
+hashed; JSONB is a derived index aid verified equal to parsed bytes**
+— JSONB-only storage is deleted (r6 P0-7).
 
 ## 0. Conventions (normative for every schema)
 
 ### 0.1 Documents and versions
 
-| Document | `schema` value | § |
-|---|---|---|
-| Claim category table | `df.categories/1` | 4 |
-| Evidence record | `df.evidence/1` | 5.1 |
-| Claim record | `df.claim/1` | 5.2 |
-| Ledger event | `df.event/1` | 6 |
-| PRD IR | `df.prd-ir/1` | 7 |
-| Gate report (+ question) | `df.gate/1` | 7.4 |
-| Plan / task | `df.plan/1` / `df.task/1` | 8 |
-| Run (+ run event, checkpoint) | `df.run/1` | 8.3 |
-| Receipt | `df.receipt/1` | 8.4 |
-| Diff / fleet report | `df.diff/1` / `df.fleet/1` | 8.5 |
-| Function registry entry | `df.function/1` | 9 |
-| Call envelope (API/MCP/CLI) | `df.call/1` | 9.3 |
-| Diagnostic | `df.diagnostic/1` | 12 |
+Envelope (r6 H28, ADR DF-016): every document carries
+`document: "df.<kind>"` + integer `schema_version`. The pre-r6
+`schema: "df.x/1"` string is deleted — one envelope, not two truths.
 
-- Every document is one JSON object with `schema` as above.
-  Unknown `schema`, unknown field, unknown enum value = refusal
-  (`DF-SCHEMA-001`). No silent ignoring, anywhere.
-- Field order in files is irrelevant; canonical form (§0.3)
-  sorts keys. Arrays whose order is semantic say so; all other
-  arrays are sorted by their stated key before hashing, and a
-  validator rejects unsorted input in canonical files but
-  accepts and normalizes hand-authored input.
-- No secret values in any document (INV-F11): secrets appear
-  only as `SecretRef` (§1). No absolute host paths, usernames,
-  or hostnames in hashed content; repo-relative `/`-normalized
-  paths only. Timestamps appear only where a field is typed
-  `Timestamp` (observed/issued/ledger time) and are excluded
-  from compile/derive determinism (INV-F12) — IR and derived
-  artifacts contain no timestamps.
+| Document | `document` value | § |
+|---|---|---|
+| Claim category | `df.category` | 4 |
+| Evidence record | `df.evidence` | 5.1 |
+| Claim record | `df.claim` | 5.2 |
+| Ledger event | `df.event` | 6 |
+| PRD IR | `df.prd-ir` | 7 |
+| Gate report (+ question) | `df.gate` | 7.4 |
+| Plan / task | `df.plan` / `df.task` | 8 |
+| Run (+ run event, checkpoint) | `df.run` | 8.3 |
+| Receipt | `df.receipt` | 8.4 |
+| Diff / fleet report | `df.diff` / `df.fleet` | 8.5 |
+| Function registry entry | `df.function` | 9 |
+| Call envelope (API/MCP/CLI) | `df.call` | 9.3 |
+| Diagnostic | `df.diagnostic` | 12 |
+
+- Unknown `document`, unknown `schema_version`, unknown field,
+  unknown enum value = refusal (`DF-SCHEMA-001`). No silent ignoring.
+  Strictness kept (†): additive field/enum value bumps
+  `schema_version`; no minor versions, no "tolerate unknown".
+- Field order in files is irrelevant; canonical form (§0.3) sorts
+  keys. Set-like arrays are sorted by their stated key before
+  hashing; a validator rejects unsorted input in canonical files
+  but accepts and normalizes hand-authored input.
+- No secret values in any document (INV-F11): secrets appear only
+  as `SecretRef` (§1). No absolute host paths/usernames/hostnames in
+  hashed content; repo-relative `/`-normalized paths only.
+  Timestamps only where typed `Timestamp`; IR/derived artifacts
+  contain no timestamps (INV-F12).
 
 ### 0.2 Primitive formats
 
 | Name | Format |
 |---|---|
-| `Uuid` | RFC 4122, lowercase, e.g. Postgres `gen_random_uuid()` |
-| `Hash` | `^sha256:[0-9a-f]{64}$` |
-| `GitSha` | `^[0-9a-f]{40}$` (full SHA; short SHAs refused in records) |
-| `NodeId` | `^(GOAL\|ACT\|PERM\|REQ\|SCR\|CMP\|FN\|API\|DATA\|EVT\|FLOW\|PLG\|CFG\|INV\|NFR\|STAGE\|DEC\|RISK)-[A-Z0-9]+(-[A-Z0-9]+)*$`, immutable, never reused |
+| `Uuid` | UUIDv7, lowercase, **daemon-generated**; client-supplied kernel IDs rejected (r6 H27) |
+| `Hash`/`Digest` | `^sha256:[0-9a-f]{64}$` (one format; field names say digest/hash per §0.3 table) |
+| `GitSha` | `^[0-9a-f]{40}$` (full SHA; short SHAs refused) |
+| `NodeId` | `^(GOAL\|ACT\|PERM\|REQ\|SCR\|CMP\|FN\|API\|DATA\|EVT\|FLOW\|PLG\|CFG\|INV\|NFR\|STAGE\|DEC\|RISK)-[A-Z0-9]+(-[A-Z0-9]+)*$`, immutable |
 | `FnName` | `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$` e.g. `claim.issue` |
-| `Capability` | `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$` e.g. `git.push`, `net.fetch` |
-| `CategoryId` | `^[a-z][a-z0-9-]*$` e.g. `governed-e2e` |
+| `Capability` | same shape as `FnName`, e.g. `claim.issue`, `git.push` |
+| `CategoryId` | `^[a-z][a-z0-9-]*$` e.g. `governed-e2e`; `kernel` canonical |
 | `Glob` | repo-relative POSIX glob, no `..`, no leading `/` |
 | `Timestamp` | RFC 3339 UTC, millisecond precision, `Z` suffix |
-| `DurationMs` / `DurationSec` | integer ≥ 0 |
-| `SemVer` | `^\d+\.\d+\.\d+$` (no pre-release in v1) |
-| `Span` | `{file, start:{line,col,offset}, end:{line,col,offset}}`, 1-based line/col, 0-based byte offset, `file` repo-relative |
-| `RepoRef` | `{owner:string, repo:string}` — GitHub owner/name, exact case as read back |
-| `SecretRef` | `{ref:string}` — opaque vault/env reference name; never a value |
+| `DurationSec` | integer ≥ 0 (durations are integer seconds) |
+| `SemVer` | `^\d+\.\d+\.\d+$` |
+| `Span` | `{file, start:{line,col,offset}, end:{line,col,offset}}`, 1-based line/col, 0-based byte offset, repo-relative |
+| `RepoRef` | `{owner:string, repo:string}` — exact case as read back |
+| `SecretRef` | `{ref:string}` — opaque vault reference; never a value |
 
-IDs are stable across file moves. Renaming a node/function =
-new ID + supersession record, never silent identity change
-(INV-F9).
+IDs stable across file moves. Renaming = new ID + supersession
+(INV-F9). Ordering authority is ledger `seq`, never ID time.
 
-### 0.3 Canonical JSON + hashing **[substrate/1 C1, applied 2026-12-28]**
+### 0.3 Canonical JSON + hashing (r6 §3.1, ADR DF-016)
 
-Canonical form is annex C1 (`substrate-annex-substrate1-2026-12-28.md`),
-identical to slop r2 amendments §6.3. The pre-annex text here
-(generic `*_hash` removal, span-only `semantic_hash`) was the pre-r2
-slop rule and is **deleted**: same field names, different digests
-was false harmony #1 (harmonization-r4 §0).
+Canonical JSON is **RFC 8785 (JCS) exactly**. The canonicalizer does
+no Unicode normalization; the DF boundary **rejects non-NFC** input,
+so shared fixture digests match slop for NFC inputs and DF refuses
+the rest. No identity with slop canonicalization is claimed beyond
+that subset until the shared fixture corpus proves it in both CIs
+(the pre-r6 "[shared with slop]" claim is deleted). Kernel
+restrictions are rejections: duplicate keys, non-finite numbers,
+**floats in hashed kernel documents (integers only)** — `1.0`
+ambiguity banned. Digests `sha256:<64 hex>` in JSON, raw 32 bytes in
+`bytea`. Hashes never trusted on read: recompute from canonical
+bytes, mismatch = `DF-SCHEMA-002`.
 
-Canonical bytes: UTF-8, no insignificant whitespace, one trailing
-`\n` in files (excluded from hash); object keys sorted by Unicode
-code point (= UTF-8 byte order, not UTF-16 code-unit order); strings
-with **no Unicode normalization** (NFC ≠ NFD), escaping only `"`,
-`\`, C0 controls (`\b \f \n \r \t`, else `\u00xx` lowercase),
-DEL/non-BMP literal; integers plain decimal, int64 never through JS
-`number`; float64 = ECMAScript `Number::toString`, `-0` → `0`,
-`1.0` → `1`, `NaN`/`Infinity` forbidden; duplicate keys and lone
-surrogates refused (`DF-SCHEMA-001`); `decimal` = scaled string
-canonicalized by schema layer before hashing; datetime RFC 3339 UTC
-millisecond form; absent ≠ null except fields typed `| null`.
-Set-like arrays sorted by stated key (validator rejects unsorted in
-canonical files, normalizes hand-authored input); order-semantic
-arrays (checkpoints, question options, run events) never sorted.
-Span byte offsets are into the file as authored: CRLF vs LF =
-different `artifact_hash`, same `semantic_hash`.
+**Explicit preimage table; generic `*_hash` removal is banned.**
+A digest field without a row is a validation error. Every digest is
+`sha256(domain || 0x00 || canonical(preimage))` unless external bytes:
 
-**Explicit preimage table; generic `*_hash` removal is banned**
-(it strips nested provenance hashes). A hash field without a row
-is a validation error.
+| Digest | Domain | Preimage (excluded) |
+|---|---|---|
+| ledger event `digest` | `df-ledger-v1` | full event (only `digest`; identity + event `id` inside) |
+| verifier report digest | `df-verify-report-v1` | full VerifyReport (none) |
+| verify `input_digest` | `df-verify-input-v1` | VerifyInput, evidence sorted by id (none) |
+| `projection_digest` | `df-projection-v1` | ADR DF-009 table dump (named exclusions) |
+| `schema_hash` | `df-schema-v1` | sorted `(filename, file digest)` (none) |
+| `registry_hash` | `df-registry-v1` | full registry (`content_hash`) |
+| `exposed_schema_hash` | `df-exposed-schema-v1` | per-surface exposed-only projection (none) |
+| anchor digest | `df-anchor-v1` | anchor record (signature) |
+| category/policy `content_digest` | `df-category-v1`/`df-policy-v1` | full object (its `content_digest`) |
+| grant `scope_digest` | `df-grant-scope-v1` | `{actor_id, capability, scope}` (none) |
+| PRD-IR `semantic_hash` | `df-prd-semantic-v1` | doc (both hashes, `span`/`origin` recursively) |
+| PRD-IR `artifact_hash` | `df-prd-artifact-v1` | doc (both hashes; span kept) |
+| document `content_hash` | `df-<kind>-v1` | doc (only `content_hash`; nested digests kept) |
+| `log/artifact/readback/image/model/source` digests | — | external bytes, recomputed from those bytes |
 
-| Hash | Preimage |
-|---|---|
-| PRD-IR `semantic_hash` | canonical doc minus `semantic_hash`, `artifact_hash`, every `span`/`origin` recursively |
-| PRD-IR `artifact_hash` (renamed from `content_hash`, §7.1) | canonical doc minus the two hash fields, span kept |
-| `content_hash` (claim/evidence/category/gate/plan/task/run/receipt/fleet/registry) | canonical doc minus `content_hash` only; nested digests kept |
-| ledger `hash` | canonical event minus `hash`, `prev_hash` inside (§6) |
-| `exposed_schema_hash` | canonical exposed-only projection per surface (§9.1) |
-| `registry_hash` | = registry `content_hash` |
-| `prd_semantic_hash` | copy of referenced PRD-IR `semantic_hash`, not recomputed from carrier |
-| `source_digest`/`log_digest`/`artifact_digest`/`readback_digest`/`image_digest`/`model_digest`/`file_hashes.*` | digest of external bytes, recomputed from those bytes, never from the carrying document |
-
-- Hash format `sha256:<64 hex>`; DB `bytea` = same 32 bytes.
-  Hashes never trusted on read: recompute, mismatch =
-  `DF-SCHEMA-002`, document rejected.
-- Shared fixture corpus `substrate-canonical-fixture-corpus-2026-12-28.json`
-  (28 cases, expected canonical bytes + digests) is run by both
-  CIs when built; divergence = both red. Digests were computed by
-  a labelled throwaway script, not a kernel.
+Shared canonicalization fixture corpus runs in both CIs when built;
+divergence = both red.
 
 ### 0.4 Versioning rules
 
-- `schema` value carries the major version (`df.claim/1`).
-  Breaking change (removed/renamed field, narrowed enum, changed
-  meaning) = new major; old documents remain readable forever
-  (ledger replay must never break, INV-F6/F9).
-- Additive optional field or new enum value = still breaking for
-  strict readers (`additionalProperties:false`, closed enums),
-  so it also bumps major **[v1-decision]** — no minor versions,
-  no "tolerate unknown". Migration = explicit converter +
-  supersession record, never in-place rewrite of issued records.
-- Category table, registry and gate definitions are versioned
-  data (`version:int`, monotonic); every claim/gate report/call
-  records the version it was judged under. Weakening a category
-  row or exposure is a governed change (PRD REQ-P0-02).
-- Schema-hash handshake (annex C3): daemon and clients exchange
-  `registry_hash` (= registry `content_hash`, §9.1) on connect;
-  mismatch = refusal naming both hashes (`DF-SURFACE-004`, PRD
-  REQ-P0-14). Clients cache tool lists against per-surface
-  `exposed_schema_hash` (§9.1), never the full-registry hash
-  (which would leak unexposed function names).
+- Breaking or additive change bumps integer `schema_version` (†
+  strictness); old documents remain readable forever (replay).
+  Migration = explicit converter + supersession, never in-place
+  rewrite of issued records. Payload upcasters are pure (ADR DF-009);
+  unknown version without upcaster = replay hard fail naming seq.
+- Category, trust policy, cap policy, registry are versioned data;
+  every claim records `category_version` + `policy_version` it was
+  pinned to, and the verifier checks supplied objects against those
+  pins (§5.2) — category/policy pinning is normative, not advisory.
+- Handshake: daemon/clients exchange `registry_hash` + `schema_hash`;
+  mismatch = refusal naming both (`DF-SURFACE-004`). Clients cache
+  tool lists against per-surface `exposed_schema_hash`, never the
+  full-registry hash.
 
 ### 0.5 Cross-reference rule
 
-JSON Schema cannot express reference integrity; §13 lists the
-checks a validator runs after schema validation. A document
-passing schema but failing §13 is invalid, with the §12 code
-named there.
+JSON Schema cannot express reference integrity; §13 lists checks a
+validator runs after schema validation, with §12 codes.
 
 ## 1. Shared types
 
 ```text
-Actor = {
-  id: Uuid,
-  kind: "human" | "agent" | "app" | "system",
+ActorRef = {
+  actor_id: Uuid,
+  kind: "human" | "agent" | "app" | "system" | "model",  // model: local executor (H14)
   display_name: string,
-  external_ref?: string        // e.g. GitHub login; unique per kind
+  external_ref: string | null      // "github:user:12345"; null for system
 }
 
-Identity = {                   // bound to every event/evidence (INV-F4)
-  actor_id: Uuid,
-  app_id?: string,             // GitHub App id when app-issued
-  auth: "github-app" | "github-user" | "local" | "system",
-  permissions: string[],       // sorted, exact as granted; [] = none
-  degraded: boolean,           // true => scope degraded or failure (REQ-P0-08)
-  degraded_reason?: string     // required iff degraded=true
+IdentitySnapshot = {               // ADR DF-006; bound to every event/evidence
+  actor: ActorRef,
+  credential_ref: string,          // vault ref, NEVER the secret value
+  credential_kind: "github-oauth" | "github-pat" | "gh-cli" | "session"
+                 | "local-model" | "system" | "none",
+  observed_scopes: string[] | null,// read back from provider; null = unknown
+  scopes_observed_at: Timestamp | null,
+  delegation: DelegationStep[],    // [] = acting directly
+  degraded: boolean,               // RECOMPUTED per ADR DF-006 truth table,
+                                   // never asserted by caller
+  degradation_reasons: string[],
+  imported?: boolean,              // evidence import >24h gap
+  schema_version: 1
 }
+DelegationStep = { from: ActorRef, to: ActorRef, capability: string,
+  granted_at: Timestamp, expires_at: Timestamp | null, grant_id: Uuid }
+
+ProducerRef = { actor: ActorRef, run_id?: Uuid, session_id?: string,
+  root_run_id?: Uuid, tool: string }   // root compares for independence
+
+IdentityRequirement =              // closed vocabulary (ADR DF-006 rule 8)
+  "human:named" | "human:designated" | "github:authenticated"
+| "identity:not-degraded" | "local-model:only" | "app:declared"
 
 CapabilityGrant = {
-  actor_id: Uuid,
-  capability: Capability,
-  scope: Json,                 // capability-specific, schema per capability
-  granted_by: Uuid,            // actor id; self-grant refused (DF-CAP-002)
-  granted_at: Timestamp,
-  revoked_at?: Timestamp
+  id: Uuid, actor_id: Uuid, capability: Capability,
+  scope: Json,                     // per-capability schema registry (ADR DF-006
+                                   // rule 7); unknown scope keys rejected
+  scope_digest: Hash,
+  granted_by: Uuid,                // self-grant refused DF-CAP-002 (NT-77);
+                                   // grant beyond grantor scope refused (NT-78)
+  granted_at: Timestamp, expires_at?: Timestamp, revoked_at?: Timestamp,
+  schema_version: 1
 }
 
-Subject = {                    // what a claim/evidence is about
-  repo: RepoRef,
-  head_sha: GitSha,
-  tree_sha: GitSha,
-  artifact_digests: Hash[]     // sorted; may be [] only for packaging-only
-}                              //   internal categories [v1-decision]
+ClaimSubject =                     // 7-variant union (ADR DF-001, H2)
+  { kind:"repo_commit", repo:string, commit_sha:GitSha, tree_sha:GitSha }
+| { kind:"artifact", name:string, version:string, digest:Hash }
+| { kind:"deployment", url:string, commit_sha:GitSha, deployed_digest:Hash }
+| { kind:"fleet", fleet_id:string, repo_count:int, converged_count:int,
+    ineligible_count:int, conflict_count:int, manifest_digest:Hash }
+| { kind:"prd", prd_id:Uuid, prd_version:int, ir_digest:Hash }
+| { kind:"run", run_id:Uuid, head_sha:GitSha }
+| { kind:"system", name:string, commit_sha:GitSha, config_digest:Hash }
+  // matching per variant: ADR DF-001 rule 7 (artifact digest decides;
+  // deployment URL normalized; fleet manifest+counts; run head_sha)
 
-Budget = {                     // caps; numbers are PRD §12.2, fields fixed here
-  wall_clock_sec: DurationSec, // mandatory, >0 (PRD REQ-P2-04)
-  max_tokens?: int,            // >0 when present
-  max_retries: int,            // >=0; retry = new run
-  max_cost_cents?: int         // local-only: normally absent; present
-}                              //   only if Patrik reopens spend (NG-2/3)
+ScopeLabel = "packaging-only" | "local-verified" | "fleet-live"
+           | "governed-live" | "web-live"     // five labels only (H1)
+Environment = "local" | "ci" | "consumer" | "production" | "fleet"
+ClaimScope = {
+  label: ScopeLabel,               // = pinned category label, stored
+  environment: Environment,        // DERIVED from category, not caller-supplied
+  coverage: string,                // GENERATED from subject per category
+  exclusions: string[]             // category-mandated always merged in
+}
+
+CapSet = {                         // one cap schema (ADR DF-020, H30);
+  wall_clock_seconds: int,         // numbers placeholder/unapproved until
+  max_tokens: int, max_retries: int, max_parallel_runs: int,  // hardware probe
+  network: "none" | "allowlist",
+  max_cost_czk: int                // 0 while local-only; CZK, never cents
+}
 
 Verification = {
-  invariants: string[],        // INV-F* or PRD INV node ids, sorted
-  commands: string[],          // exact argv joined; run in sandbox
-  evidence_kinds: EvidenceKind[]  // kinds that must be produced, sorted
+  invariants: string[], commands: string[],
+  evidence_kinds: EvidenceKind[]
 }
 ```
 
 ## 2. Evidence kinds and scopes (closed vocabularies)
 
 ```text
-EvidenceKind =
-  "local-suite"          // mock/local tests; packaging-only/internal ONLY
-| "actions-run"          // GitHub Actions run, identity-bound
-| "consumer-readback"    // candidate installed in consumer, receipt read back
-| "human-review"         // independent human review/gate actor
-| "browser-session"      // deployed, browser-authenticated session
-| "registry-install"     // installed from public registry, verified
-| "invariant-run"        // invariant harness result
-| "sbom"                 // SBOM + license/advisory scan
-| "slop-verify"          // RESERVED (annex C6): enum only, satisfies
-                         //   NO category until seam-1 governed change
-| "ledger-replay"        // replay verification result
-| "fleet-reconcile"      // fleet report (§8.5) as evidence
-
-Scope = "packaging-only" | "live"
+EvidenceKind =                     // union of both docs (H9): 12 kinds
+  "local-suite" | "invariant-run" | "ledger-replay" | "sbom"        // local
+| "consumer-readback" | "registry-install" | "browser-session"
+| "github-readback" | "fleet-reconcile"                             // live
+| "actions-run"   // conditional-live: slot allowed_events, no producer
+                  // synthetic dispatch, no pull_request for *-live
+| "human-review"  // attestation: named human looked; not a live observation
+| "slop-verify"   // RESERVED: satisfies NO slot until seam gate + NTs
 ```
 
-`slop-verify` is reserved-until-seam-1 (annex C6): recordable in
-the enum, acceptable to **no** category row, verifier rejects it
-for every category (`DF-CLAIM-002`) until a governed category-table
-change adds it to named rows with negative tests. It is never
-sufficient alone for any live label. The name
-`verification-report` (DF-303 draft) is deleted; one name only.
+Kind classification table, readback-required list
+(`consumer-readback`, `github-readback`, `registry-install` — one
+list generated into DB check + verifier + ADR DF-002), and
+detail-consistency rules are ADR DF-002 rules 1/7. Scope is the
+five `ScopeLabel`s + structured `ClaimScope` (§1); the binary
+`packaging-only | live` model is deleted everywhere. A `*-live`
+category definition is validated by property (ADR DF-003 rule 5):
+every slot requires ≥1 live kind, no local/attestation alternative
+to a live kind — `local-suite` satisfying a live category is
+unrepresentable at define time and re-checked at issue time.
 
-Scope model open (tap 6): `Scope` below is the contracts binary
-model; DF ADR-01 defines five labels + structured scope + subject
-union + `kernel` 7d. Annex C6 recommends ADR-01 wins. Until Patrik
-taps, this file's binary model is **not** silently canonical and
-seam-1 evidence cannot issue (subject union required, §5.1).
-
-`local-suite` satisfying a `live` category is unrepresentable:
-the category table (§4) is validated so no `live` row lists
-`local-suite` in `required_kinds`, and the verifier re-checks
-at issue time (INV-F2, defence in depth).
+Negative tests: canonical catalogue is ADR-01 DF-005 **NT-01..86**
+(r6 adds NT-49..86). This file carries no second NT list.
 
 ## 3. (reserved)
 
 Gate IDs `G0`–`G7` are defined in §7.4; `G4`–`G7` shapes are
 reserved, implementing them is not P1 scope (PRD REQ-P1-12).
 
-## 4. Claim category table — `df.categories/1`
+## 4. Claim category table — `df.category`
 
-Versioned data, reviewed; the table is code-reviewed config,
-not user input. Adding a category or weakening a row requires
-a governed change record carrying its own claim (REQ-P0-02).
+Categories are versioned data (ADR DF-003), not code enums and not a
+single table document: each `(category, version)` row is immutable
+once referenced; claims pin `(category, category_version)`.
+`category.define` is human-only; weakening a row is a new version.
 
 ```text
-CategoryTable = {
-  schema: "df.categories/1",
-  version: int,                       // monotonic, starts 1
-  supersedes_version?: int,
-  governed_change_ref?: string,       // required when version > 1
-  categories: Category[],             // sorted by id, unique
-  content_hash: Hash
+ClaimCategory = {
+  document: "df.category", schema_version: 1,
+  category: CategoryId,            // "kernel" canonical (H3)
+  version: int,                    // >=1
+  scope_label: ScopeLabel,
+  scope_environment: Environment,  // derived into every claim scope
+  mandated_exclusions: string[],   // merged into every claim; cannot empty
+  description: string,             // what it does/does not prove; rendered
+  slots: EvidenceSlot[],           // ALL slots must be satisfied (H4)
+  min_independent_issuers: int,    // ADR DF-007 three distinctness checks;
+                                   // NOT a count of evidence records (H15)
+  freshness_seconds: int | null,
+  subject_kinds: string[],
+  created_by: ActorRef, created_at: Timestamp,
+  content_digest: Hash             // §0.3 preimage; recorded in verify report
 }
-
-Category = {
-  id: CategoryId,
-  scope: Scope,
-  required_kinds: EvidenceKind[],     // ALL must be present, sorted
-  any_of_kinds?: EvidenceKind[][],    // each inner list: >=1 present [v1-decision]
-  min_independent: int,               // evidence refs with issuer != claim
-                                      //   issuer; >=1 iff scope="live" (INV-F5)
-  allowed_events: string[],           // e.g. ["push:main","release"];
-                                      //   "pull_request" only if scope=
-                                      //   "packaging-only" [v1-decision]
-  freshness_sec: DurationSec,         // evidence observed_at within window
-  requires_readback: boolean,         // artifact_digest == readback_digest
-  requires_sbom_clean: boolean        // packaging gate (REQ-P0-07)
+EvidenceSlot = {
+  slot: string,
+  kinds: EvidenceKind[],           // any ONE satisfies, subject to DF-003 rule 5
+  min_count: int,                  // distinct records; one record = one slot
+  environments: Environment[],
+  distinct_producers: boolean,
+  identity_requirements: IdentityRequirement[],  // listed per slot (§1 vocab)
+  allowed_events?: string[],       // actions-run only (†H4)
+  requires_sbom_clean?: boolean    // sbom slot only (†H4)
 }
 ```
 
-Table v1 **[pending Patrik, PRD §12.1]** — builder default:
+Table v1 (r6 §3.3, **Patrik tap** with issuability — ADR §22 #1–2):
 
-| id | scope | required_kinds | min_indep | readback | sbom | freshness |
-|---|---|---|---|---|---|---|
-| `packaging` | packaging-only | `actions-run`, `sbom` (+ any_of `registry-install`/`consumer-readback`) | 0 | true | true | 7d **[v1-decision]** |
-| `fleet` | live | `consumer-readback`, `fleet-reconcile` | 1 | true | false | 7d |
-| `governed-e2e` | live | `actions-run`, `human-review` | 1 | true | false | 7d |
-| `web-ux` | live | `browser-session` (+ any_of `registry-install`/`consumer-readback`) | 1 | true | false | 7d |
-| `kernel-internal` | packaging-only | `local-suite`, `invariant-run`, `ledger-replay` | 0 | false | false | 30d |
+| Category | Label | Slots | Indep. | Freshness |
+|---|---|---|---|---|
+| `kernel` | `local-verified` | `invariant-run` + `ledger-replay` + `local-suite` (local) | 0 | 7d |
+| `packaging` | `packaging-only` | `local-suite` (local\|ci) + `sbom` clean; description: no install/use proven | 0 | 30d |
+| `fleet` | `fleet-live` | `consumer-readback` + `github-readback` + `fleet-reconcile` (fleet) | 1 | 24h |
+| `governed-e2e` | `governed-live` | `consumer-readback` + `github-readback` + `human-review` (consumer) | 1* | 24h |
+| `web-ux` | `web-live` | `browser-session` + `human-review:designated` (production) | 1* | 24h |
 
-`kernel-internal` exists so P0's own gate claim is honest about
-being local evidence **[v1-decision]**; it can never render as
-live. Freshness numbers are defaults Patrik may override before
-P0 build (PRD §12.7); changing them after claims exist = new
-table version, old claims judged under their recorded version.
-
+\* Unissuable solo as written until P0-4 tap (ADR DF-007). Contracts'
+former rows are deleted: `packaging` actions+registry proof is a
+different stronger claim (`packaging` v2 or sixth category
+`installable`, tap — H5); `governed-e2e` without consumer and
+`web-ux` without human review were weaker than their labels (H6/H7);
+7d-live / 30d-kernel freshness deleted. Per-slot identity
+requirements: ADR DF-003 rule 7. `valid_until = min(slot evidence
+observed_at) + freshness_seconds`; age per ADR DF-002 rule 5
+(provider timestamp, else recorded_at for live kinds).
 
 ## 5. Evidence and claims
 
-### 5.1 Evidence record — `df.evidence/1`
+### 5.1 Evidence record — `df.evidence`
 
-Immutable once recorded; correction = new record superseding
-the old (INV-F9). Prose fields (`note`) are display only and
-never parsed for state (INV-F1).
+Immutable, append-only (ADR DF-002). **The verifier recomputes from
+detail; it never trusts `verdict`** (r6 P0-5).
 
 ```text
 Evidence = {
-  schema: "df.evidence/1",
-  id: Uuid,
-  kind: EvidenceKind,
-  subject: Subject,
-  identity: Identity,               // actual issuer identity, no fallback
-  issuer_id: Uuid,                  // actor; == identity.actor_id
-  verdict: "pass" | "fail",         // skipped/cancelled/neutral are NOT
-                                    //   verdicts: they record no evidence
-                                    //   or verdict=fail (neg. test 6)
-  observed_at: Timestamp,
-  log_digest: Hash,                 // digest of raw log/output bundle
-  artifact_digest?: Hash,
-  readback_digest?: Hash,           // REQUIRED iff kind="consumer-readback"
-                                    //   or "registry-install" (DB CHECK too)
-  run_ref?: {                       // present for actions-run / run-produced
-    run_id: string,                 //   GitHub run id or factory run Uuid
-    workflow_path?: string,         //   repo-relative; name alone never binds
-    event: string,                  //   e.g. "push", "pull_request", "release"
-    ref: string,                    //   full ref, e.g. "refs/heads/main"
-    attempt: int,                   //   final attempt only counts (neg. 8)
-    conclusion: "success" | "failure" | "cancelled" | "skipped" | "neutral"
-  },
-  gaps: string[],                   // sorted; e.g. unresolved licenses.
-                                    //   Non-empty gaps block categories
-                                    //   with requires_sbom_clean (neg. 9)
-  producer?: ProducerBlock,         // REQUIRED iff kind="slop-verify"
-  artifact_subject?: {              // seam-1 subject (annex C6); usable
-    name: string, digest: Hash },   //   only once subject union tapped
-  supersedes?: Uuid,                // evidence id
-  note?: string,                    // display only; producer facts never
-                                    //   live in note
+  document: "df.evidence", schema_version: 1,
+  id: Uuid, kind: EvidenceKind,
+  verdict: "pass" | "fail" | "inconclusive",  // inconclusive satisfies
+                                              // no slot (H10, honest non-result)
+  subject: ClaimSubject,
+  producer: ProducerRef,           // incl. root_run_id
+  identity: IdentitySnapshot,      // never null, never ambient
+  environment: Environment,
+  observed_at: Timestamp, recorded_at: Timestamp,
+  detail: EvidenceDetail,          // typed union per kind (ADR DF-002),
+                                   // detail.kind == kind (DB generated check)
+  gaps: string[],                  // sorted (†H11); non-empty blocks slot in v1
+  log_digest: Hash | null,         // REQUIRED except human-review (H11)
+  artifact_digest: Hash | null,
+  readback_digest: Hash | null,    // REQUIRED consumer/github/registry (H12)
   content_hash: Hash
-}
-
-ProducerBlock = {                   // slop verify mapping, annex C6
-  rung: string,                     // declared slop rung, e.g. "L2"
-  surfaces: string[],               // sorted, surfaces actually run
-  oracle: string, seed: string,
-  executed: { [class_id: string]: int },  // per class; 0 = gap
-  input_hashes: { l1: Hash, preset_pins: Hash[], schema: Hash },
-  pins: { [name: string]: string },
-  sealed_fixtures: string[],        // fixture ids sealed, sorted;
-                                    //   [] stated, never omitted
-  sealing: string                   // e.g. "timing-sealed, same-model"
 }
 ```
 
-Conditional rules (validator, §13): `kind="consumer-readback"`
-⇒ `readback_digest` present; `kind="actions-run"` ⇒ `run_ref`
-with `workflow_path` present; `verdict="pass"` ⇒
-`run_ref.conclusion` absent or `"success"`;
-`identity.degraded=true` ⇒ `degraded_reason` present and the
-record can support only degraded-scope claims (§5.2).
+`EvidenceDetail` variants are exactly ADR DF-002's union (12 kinds,
+incl. `fleet-reconcile {manifest_digest, counts}` and reserved
+`slop-verify {producer_block_digest}`; slop producer-block shape is
+carried by digest until the seam gate — `gaps` = every
+unverified/refused line + zero-executed class, never absent).
+Detail-consistency table (pass requires, recomputed): ADR DF-002
+rule 7 — e.g. `local-suite` exit 0 ∧ tests_failed 0; `actions-run`
+conclusion success (†) ∧ event ∈ slot `allowed_events`;
+`sbom` license_violations [] ∧ gaps [] (†`requires_sbom_clean`);
+`browser-session` console_error_count 0; `ledger-replay`
+projection_digest compared, not merely present. Violation →
+`EVIDENCE_DETAIL_INCONSISTENT` (NT-55). `human-review`:
+reviewer = identity actor = producer actor (NT-64).
 
-`slop-verify` mapping (annex C6, seam-1 shape frozen on paper;
-issuable only after seam-1 category change + subject-union tap):
-`log_digest` = slop verify evidence hash; `gaps[]` = every
-`unverified`/`refused` line + every trap class with 0 executed
-(0 executed = gap, never absent); `verdict="pass"` only if
-fail/diverge = 0 and no required class unverified; subject =
-`artifact_subject {name, digest: artifact_hash}` plus repo
-`Subject` when the app lives in a repo; any `producer.input_hashes`
-change stales the evidence immediately (verifier checks input-hash
-staleness **and** time-window freshness); author-run verify is not
-independent evidence for live labels (`producer.sealing` states
-the sealing actually achieved). Until seam 1, verifier rejects
-`slop-verify` for every category (§2).
-
-### 5.2 Claim record — `df.claim/1`
+### 5.2 Claim record — `df.claim` + verifier
 
 ```text
 Claim = {
-  schema: "df.claim/1",
-  id: Uuid,
-  category: CategoryId,             // must exist in table version below
-  category_table_version: int,
-  scope: Scope,                     // == category.scope at issue; never
-                                    //   upgrades in place (INV-F3/F9)
-  subject: Subject,
-  evidence_ids: Uuid[],             // >=1, sorted; all verdict=pass
-  gaps: string[],                   // union of evidence gaps, sorted;
-                                    //   rendered beside claim everywhere
-  issuer_id: Uuid,
-  identity: Identity,
+  document: "df.claim", schema_version: 1,
+  id: Uuid,                        // UUIDv7 daemon-generated
+  category: CategoryId, category_version: int,   // pinned
+  scope: ClaimScope,               // structured; generated fields (§1)
+  subject: ClaimSubject,
+  statement: string,               // display only; scope-word linted (NT-60)
   status: "issued" | "superseded" | "revoked",
-  supersedes?: Uuid,                // claim id; old record preserved
+  issuer: ActorRef,
+  producer_refs: ProducerRef[],    // DERIVED from evidence; checked (NT-51)
+  evidence_ids: Uuid[],            // == evidence array IDs (NT-52)
+  gaps: string[],                  // derived union of evidence gaps (†H26)
+  verifier_report_digest: Hash,
+  policy_version: int,             // pinned trust policy
+  supersedes: Uuid | null,         // same category/subject (NT-81)
   issued_at: Timestamp,
-  content_hash: Hash
+  valid_until: Timestamp | null,   // min(observed_at)+freshness (NT-66)
+  anchored_through_seq: int | null // >= claim seq or coverage says unanchored
 }
 ```
 
-Verifier (`claim.verify`, pure function of claim + evidence +
-table version) rejects with §12 codes when: category unknown;
-evidence empty; any required kind missing; `local-suite` offered
-for live scope; subject SHA/tree mismatch on any evidence;
-`artifact_digest != readback_digest` or readback missing where
-required; identity/permissions ≠ declared authority or degraded
-identity claiming non-degraded scope; conclusion ≠ success;
-event/ref not in `allowed_events`; evidence older than
-`freshness_sec`, `slop-verify` input-hash stale, or
-non-final attempt; `slop-verify` offered before seam 1; independent-issuer count
-< `min_independent`; SBOM gaps present under
-`requires_sbom_clean`. Passing verification is necessary for
-`claim.issue`; `claim.verify` on an issued claim re-derives the
-same verdict from records alone (no trust in stored status).
+Verifier (pure, ADR DF-004 — this paragraph is a pointer, ADR text
+normative): input includes `issuer_identity`, `issuer_run_ref`,
+category/policy **fetched from ledger-projected pinned rows by
+`claim.issue`** (caller-supplied objects never accepted) with
+content digests recorded in the report. Checks: category/policy
+pinning equality (`CATEGORY_VERSION_MISMATCH` NT-49 /
+`POLICY_VERSION_MISMATCH` NT-50); producer derivation; **all listed
+evidence pass + subject-matching + detail-consistent** (†P1-1,
+NT-56); slot matching one-record-one-slot (NT-57); scope
+environment/coverage/exclusions generated (NT-58/59); statement lint
+(NT-60); identity-requirement vocabulary evaluation; freshness age
+single definition, `stale` = would-pass-except-freshness (NT-68);
+independence three distinctness vs every derived producer;
+fleet counts vs `fleet-reconcile` detail. `input_digest` sorts
+evidence by id, excludes nothing else. Passing is necessary for
+`claim.issue`; `claim.verify` re-derives from records alone — stored
+status/verdict is never trusted. Projection rule (INV-F3): every
+surface renders `{category, scope{label,environment,coverage,
+exclusions}, subject, gaps, evidence_ids}` generated, verbatim.
 
-Projection rule (INV-F3): every surface renders
-`{category, scope, subject.head_sha, gaps, evidence_ids}` from
-this record, generated; hand-written status text naming a
-category is a drift-test failure (PRD REQ-P0-06).
+## 6. Ledger event — `df.event`
 
-## 6. Ledger event — `df.event/1`
-
-Append-only, hash-chained, single-writer daemon (INV-F6,
-REQ-P0-09/10/14; annex C5/C8). Postgres `events` table (factory
-design §3); `seq` is DB identity, part of the hashed payload once
-assigned **[v1-decision: writer assigns seq, then hashes, then
-inserts in one transaction]**.
-
-Genesis/digest/append law (annex C5, applied): `seq` starts **1**,
-gapless; genesis `prev_hash` = `"sha256:" + 64 zeros`, **never
-null**; `hash = sha256(canonical(event minus hash))` with
-`prev_hash` inside the preimage (concatenation form deleted;
-fields renamed `prev_digest`/`digest` → `prev_hash`/`hash` to
-match slop). Committed actions and domain state transitions
-append; queries never; failures append only where the failure is
-itself domain state (`gate.failed`, `run.escape_blocked`,
-`claim.rejected`). `function.called` appends **only** for actions
-with no domain event kind — never every call, never double-append
-beside a domain event. Idempotency scope `(system, function, key)`,
-key `^[A-Za-z0-9_-]{1,128}$`, conflict exit 1 (§12); replay
-re-checks exposure/capability, never re-executes. Truncation:
-chain proves modification/reorder, not tail deletion; head anchor
-(status/envelope + `df ledger.replay --expect-head <seq>:<hash>`)
-required before any tamper-evidence claim. Payloads may contain
-evidence/claim data in plaintext (ledger = store sensitivity);
-secrets refs only, by typing.
+Append-only, hash-chained, single-writer daemon (ADR DF-008/009).
+**Full-event digest** (r6 P0-6/§3.4):
 
 ```text
 LedgerEvent = {
-  schema: "df.event/1",
-  seq: int,                         // >=1, gapless in a valid chain
-  kind: EventKind,                  // closed, below
-  actor_id: Uuid,
-  identity: Identity,
-  entity: string,                   // e.g. "claim", "task", "run", "prd"
-  entity_id: Uuid,
-  payload: Json,                    // shape per kind, schema_version sibling
-  payload_schema_version: int,
-  prev_hash: Hash,                  // genesis: sha256: + 64 zeros, never null
-  hash: Hash,                       // sha256(canonical(event minus hash))
-  created_at: Timestamp
+  document: "df.event", schema_version: int,  // payload schema version
+  seq: int,                        // >=1 gapless, daemon-allocated under lock
+  id: Uuid,                        // UUIDv7, INSIDE digest preimage
+  kind: EventKind,                 // closed registry below
+  actor: ActorRef,
+  identity: IdentitySnapshot,       // full snapshot INSIDE digest (NT-69)
+  entity: string, entity_id: Uuid | null,
+  payload: Json,                   // closed schema per kind (ADR DF-008 rule 7),
+                                   // full projected record, canonical bytes stored
+  idempotency: { actor_id: Uuid, function: string, key: string } | null,
+  function: string | null,
+  occurred_at: Timestamp, recorded_at: Timestamp,
+  prev_digest: Hash,               // genesis = sha256: + 64 zeros, never null
+  digest: Hash  // sha256("df-ledger-v1"||0x00||canonical(event - digest))
 }
-
-EventKind =
-  "prd.compiled" | "prd.approved" | "prd.superseded"
-| "gate.passed" | "gate.failed" | "gate.blocked"
-| "question.asked" | "question.answered" | "question.deferred"
-| "plan.proposed" | "plan.approved" | "plan.superseded"
-| "task.queued" | "task.ready" | "task.blocked" | "task.done" | "task.failed"
-| "run.started" | "run.checkpoint" | "run.succeeded" | "run.failed"
-| "run.cancelled" | "run.timed_out" | "run.cap_hit" | "run.escape_blocked"
-| "evidence.recorded"
-| "claim.issued" | "claim.superseded" | "claim.revoked" | "claim.rejected"
-| "receipt.verified" | "receipt.conflict"
-| "diff.opened" | "diff.repaired" | "diff.accepted"
-| "fleet.checked" | "fleet.converged" | "fleet.conflict"
-| "capability.granted" | "capability.revoked"
-| "identity.degraded"
-| "function.called"                 // actions with NO domain kind only (C5)
+EventKind = ADR DF-008 registry exactly (44+ kinds incl.
+  ledger.genesis/anchored/snapshot, actor.created, action.rejected,
+  function.called restricted, run.cap_exceeded, run.timed_out,
+  run.escape_blocked, plan.superseded). Deleted names:
+  claim.rejected (= action.rejected, function claim.issue),
+  run.cap_hit (= run.cap_exceeded).
 ```
 
-Replay: fold events in `seq` order through the state machines
-(§10); unknown `kind`, gap in `seq`, or hash mismatch =
-replay error naming `seq` (`DF-LEDGER-001/002`, exit 5), never
-skipped. Live mutation path hitting chain corruption =
-`DF-LEDGER-004`, exit 3 (annex C4). PRD-IR version transition in
-replay without migration loss report refuses (annex C5, slop
-`SLOP-STORE-006` adopted).
-Replay output includes a state hash; equality with live state
-hash is AC-P0-2. Payloads are versioned per kind; a payload
-shape change bumps `payload_schema_version` and replay handles
-every historical version forever.
+Append law: domain events + `action.rejected` for gated attempts;
+queries never; `function.called` only for actions with no domain
+kind, never double-append. Idempotency scope `(actor, function,
+key)`, required for actions, only success consumes key (NT-85/86).
+Storage: `event_canonical`/`payload_canonical`/`identity_canonical`
+bytea stored; JSONB derived + verified (ADR DF-015). Replay: fold in
+seq order, verify chain over stored canonical bytes, upcast payloads;
+unknown kind/version = hard fail naming seq. Projection digest per
+ADR DF-009 spec (table list/order/exclusions) — "state hash" is that
+digest, one name (H29). Snapshot digest ledgered before use; prod
+restore verifies projection (NT-72). Anchor record signed by key
+outside DB (tap); unsigned anchor labelled unanchored (NT-73).
+Truncation honesty in every replay report: chain proves
+modification/reorder, anchor bounds truncation, neither proves
+producer honesty. Forks named by anchor/head comparison (NT-74).
 
 ## 7. PRD IR — `df.prd-ir/1`
 
@@ -504,7 +453,7 @@ every historical version forever.
 
 ```text
 PrdIr = {
-  schema: "df.prd-ir/1",
+  document: "df.prd-ir", schema_version: 1,
   project: { slug: string, repo: RepoRef, default_branch: string },
   version: int,                     // per project, monotonic
   status: "draft" | "approved" | "superseded",
@@ -570,7 +519,7 @@ GateId = "G0" | "G1" | "G2" | "G3" | "G4" | "G5" | "G6" | "G7"
   // G3 contract completeness; G4-G7 reserved (REQ-P1-12)
 
 GateReport = {
-  schema: "df.gate/1",
+  document: "df.gate", schema_version: 1,
   id: Uuid,
   prd_version: int,
   prd_semantic_hash: Hash,
@@ -620,7 +569,7 @@ separate human-gated functions (§9) emitting their own events.
 
 ```text
 Plan = {
-  schema: "df.plan/1",
+  document: "df.plan", schema_version: 1,
   id: Uuid,
   prd_version: int,
   prd_semantic_hash: Hash,
@@ -637,7 +586,7 @@ Plan = {
 
 ```text
 Task = {
-  schema: "df.task/1",
+  document: "df.task", schema_version: 1,
   id: Uuid,
   plan_id: Uuid,
   node_id: NodeId,                  // every task traces to a PRD node
@@ -645,7 +594,7 @@ Task = {
   allow_write: Glob[],              // non-empty, sorted; sandbox-enforced
   depends_on: Uuid[],               // task ids, sorted; acyclic (G1/§13)
   verification: Verification,
-  budget: Budget,
+  cap_set: CapSet,                  // snapshot; numbers placeholder (ADR DF-020)
   capabilities: Capability[],        // granted to the run, sorted;
                                     //   default [] = no net, no push
   priority: int,                    // default 0; order semantic within ready
@@ -664,11 +613,11 @@ recorded + claim or invariant result per `verification`
 
 ```text
 Run = {
-  schema: "df.run/1",
+  document: "df.run", schema_version: 1,
   id: Uuid,
   task_id: Uuid,
   actor_id: Uuid,                   // executor agent identity
-  identity: Identity,
+  identity: IdentitySnapshot,
   sandbox: {
     runtime: "docker" | "podman",   // default per PRD §12.7
     image_digest: Hash,             // pinned image, never floating tag
@@ -687,7 +636,7 @@ Run = {
         | "cancelled" | "timed_out",
   exit_code?: int,                  // recorded always on finish
   changed_files: string[],          // sorted, repo-relative, observed
-  budget: Budget,                   // snapshot enforced for this run
+  cap_set: CapSet,                  // snapshot enforced for this run
   usage: { wall_clock_sec: DurationSec, tokens?: int, retries: int },
   checkpoints: Checkpoint[],        // order semantic (append order)
   log_digest?: Hash,
@@ -716,7 +665,7 @@ RunEvent = {                        // run-scoped stream; ledger keeps
 Run rules: exit-0 + empty `changed_files` ⇒ `failed`
 (`DF-RUN-003`); changed file outside `allow_write` ⇒ `failed`
 + `run.escape_blocked` ledger event; budget exceeded ⇒ hard
-stop, `timed_out` or `failed` with `run.cap_hit` event; model
+stop, `timed_out` or `failed` with `run.cap_exceeded` event; model
 prose never sets status (INV-F1). Draft PR creation is a
 GitHub-adapter action recorded as evidence, not a run status.
 
@@ -724,7 +673,7 @@ GitHub-adapter action recorded as evidence, not a run status.
 
 ```text
 Receipt = {
-  schema: "df.receipt/1",
+  document: "df.receipt", schema_version: 1,
   id: Uuid,
   project_slug: string,
   kind: string,                     // e.g. "fleet-install"
@@ -747,7 +696,7 @@ event); never force-retired (PRD REQ-P3-04).
 
 ```text
 Diff = {
-  schema: "df.diff/1",
+  document: "df.diff", schema_version: 1,
   id: Uuid,
   project_slug: string,
   prd_version: int,
@@ -772,7 +721,7 @@ FleetRepo = {
 }
 
 FleetReport = {
-  schema: "df.fleet/1",
+  document: "df.fleet", schema_version: 1,
   id: Uuid,
   release_tag: string,
   repos: FleetRepo[],               // sorted by owner/repo
@@ -791,76 +740,60 @@ consumers render `converged/total` + counts.
 
 ## 9. Function registry + API/MCP/CLI parity
 
-### 9.1 Registry entry — `df.function/1`
+### 9.1 Registry entry — `df.function`
 
-One registry is the single source for every surface (REQ-P0-12).
-Hand-written per-surface tools/handlers are drift and refused
-by the parity test.
+One registry, generated projections (ADR DF-013). Hand-written
+per-surface handlers are drift.
 
 ```text
 FunctionDef = {
-  schema: "df.function/1",
+  document: "df.function", schema_version: 1,
   name: FnName,
   kind: "query" | "action" | "pure",
   description: string,
-  input_schema: Json,               // JSON Schema generated from Zod
-  output_schema: Json,
-  capabilities_required: Capability[],  // sorted; checked every call
-  exposure: {                       // declared per function; default-deny
-    cli: boolean, api: boolean, mcp: boolean,
-    tui: boolean, panel: boolean, webhook: boolean
-  },
-  human_gate: boolean,              // true => human actor required;
-                                    //   agent call refused DF-CAP-003
-  destructive: boolean,             // annex C3 core marker
-  mcp_write_opt_in?: boolean,       // REQUIRED true for action exposed
-                                    //   on mcp; exposure alone never
-                                    //   projects a write to MCP (C3)
-  ledger_event?: EventKind,         // emitted on success; actions only;
-                                    //   absent => function.called (C5)
+  input_schema: Json, output_schema: Json,  // generated from Zod
+  capability: Capability | null,    // SINGULAR (H22); scope per ADR DF-006
+  exposure: { gui: boolean, cli: boolean, tui: boolean,
+              mcp: boolean, api: boolean, webhook: boolean },
+                                    // panel = gui projection; worker is a
+                                    // client, not a surface (H20)
+  human_only: boolean,              // THE human_only source (ADR DF-006 r7)
+  destructive: boolean,
+  mcp_write_opt_in?: boolean,       // required true for action on mcp (†)
+  ledger_event?: EventKind,         // actions only; absent => function.called
+                                    // restricted rule (§6)
   since_phase: "P0" | "P1" | "P2" | "P3" | "P4"
 }
-
-Registry = {
-  functions: FunctionDef[],         // sorted by name, unique
-  version: int,
-  content_hash: Hash                // = registry_hash in handshake §0.4
-}
+Registry = { functions: FunctionDef[], version: int, content_hash: Hash }
 ```
 
-Exposure rule: a write/action function with any surface `true`
-must declare capabilities; `human_gate=true` functions
-(`prd.approve`, `plan.approve`, `claim.issue` for live scope
-**[v1-decision]**, `capability.grant`) refuse non-human actors
-on every surface identically. Dashboard expose-all (D4) never
-sets factory exposure (NG-6).
-
-Annex C3 rules (applied): **dead-exposure is a load error** —
-exposing a surface with no adapter at the current phase refuses
-at registry load (e.g. `tui:true` in P0), checked against a
-phase-surface availability table, never a dead boolean knob.
-MCP write projection requires `mcp_write_opt_in=true` per
-function on top of `exposure.mcp`. `exposed_schema_hash` is
-computed per surface over the exposed-only projection
-`{schema:"df.exposed-schema/1", surface, functions:[{name, kind,
-input_schema, output_schema, human_gate, destructive,
-capabilities_required}]}` sorted by name; MCP clients cache
-tool lists against it. Full-registry `content_hash` is the
-handshake hash (§0.4) and is never sent as a tool-list cache key.
+`claim.issue` is **not** registry human-gated for a scope class:
+human-issuer requirement lives in trust policy only (H21, ADR
+DF-007 tap). Dead exposure = load error (†, NT-83): exposure true
+with no adapter at phase refuses load. `exposed_schema_hash` per
+surface over exposed-only projection `{document:"df.exposed-schema",
+schema_version:1, surface, functions:[{name,kind,input_schema,
+output_schema,human_only,destructive,capability}]}` sorted by name;
+`registry.describe` returns caller's exposed set only (NT-84).
+Dashboard expose-all never sets factory exposure.
 
 ### 9.2 Function catalogue (v1; phase = earliest availability)
 
-| Function | Kind | Phase | Human gate | Ledger event |
+| Function | Kind | Phase | Human-only | Ledger event |
 |---|---|---|---|---|
-| `claim.issue` | action | P0 | live scope only | `claim.issued` |
+| `claim.issue` | action | P0 | policy (DF-007 tap) | `claim.issued` |
 | `claim.verify` | pure | P0 | no | — |
 | `claim.get` / `claim.list` | query | P0 | no | — |
 | `evidence.record` | action | P0 | no | `evidence.recorded` |
 | `evidence.get` / `evidence.list` | query | P0 | no | — |
-| `ledger.replay` | query | P0 | no | — |
-| `ledger.tail` | query | P0 | no | — |
+| `category.define` | action | P0 | yes | `category.defined` |
+| `category.list` / `category.get` | query | P0 | no | — |
+| `policy.update` | action | P0 | yes | `policy.updated` |
+| `cap_policy.update` | action | P0 | yes | `cap_policy.updated` |
 | `capability.grant` / `capability.revoke` | action | P0 | yes | `capability.granted/revoked` |
-| `categories.get` | query | P0 | no | — |
+| `ledger.replay` | action | P0 | no | produces `ledger-replay` evidence |
+| `ledger.head` | query | P0 | no | — |
+| `registry.describe` | query | P0 | no | — (exposed set only) |
 | `prd.compile` | pure→action* | P1 | no | `prd.compiled` |
 | `prd.approve` | action | P1 | yes | `prd.approved` |
 | `gate.run` | action | P1 | no | `gate.passed/failed/blocked` |
@@ -874,20 +807,20 @@ handshake hash (§0.4) and is never sent as a tool-list cache key.
 | `fleet.check` | action | P3 | no | `fleet.checked/converged/conflict` |
 | `fleet.report` | query | P3 | no | — |
 
-\* `prd.compile` computation is pure; persisting IR is the
-ledgered action. There is deliberately **no** `pr.merge`,
-`release.publish`, or `spend.*` function (NG-3).
+\* `prd.compile` computation pure; persisting IR is the ledgered
+action. No `pr.merge`, `release.publish`, or `spend.*` function.
 
 ### 9.3 Call envelope + surface projections — `df.call/1`
 
 ```text
 CallRequest = {
-  schema: "df.call/1",
+  document: "df.call", schema_version: 1,
   function: FnName,
   input: Json,                      // validated vs input_schema
   actor_id: Uuid,
-  identity: Identity,
-  idempotency_key?: string          // required for actions [v1-decision];
+  identity: IdentitySnapshot,
+  idempotency_key?: string          // REQUIRED for actions (†H23), scope
+                                    // (actor,function,key); queries reject it;
 }                                   //   replay of same key = same result,
                                     //   no second ledger event
 CallResult = Success | TypedFailure | DiagnosticFailure
@@ -897,7 +830,7 @@ TypedFailure      = { ok: false, error: { name: string, fields: Json },
                       meta: Meta }   // domain refusal as value, exit 1
 DiagnosticFailure = { ok: false, diagnostics: Diagnostic[], meta: Meta }
 Meta = { trace_id: string,
-         ledger_event: { seq: int, hash: Hash } | null,
+         ledger_event: { seq: int, digest: Hash } | null,
          registry_hash: Hash, exposed_schema_hash: Hash,
          idempotent_replay?: true, warnings?: Diagnostic[] }
 ```
@@ -917,7 +850,7 @@ never typed failures and vice versa. Warnings ride in
 `meta.warnings` on success only; failure diagnostics are all
 `severity:"error"`. `meta.ledger_event` is `null` for queries,
 pure functions, typed failures, and replays carry the original
-`{seq,hash}` + `idempotent_replay:true`.
+`{seq,digest}` + `idempotent_replay:true`.
 
 - **HTTP API:** `POST /v1/functions/:name` with `CallRequest`
   body → `CallResult`; `GET /v1/projections/:name` for read
@@ -933,7 +866,7 @@ pure functions, typed failures, and replays carry the original
   from `input_schema`; `--json` prints exactly one `CallResult`
   object on stdout; human mode renders the same value with
   scope/gaps always shown for claims/fleet. Exit codes §12.
-- **TUI/panel/webhooks/workers (P3):** same `CallRequest`
+- **TUI/gui-panel/webhooks/worker-clients (P3):** same `CallRequest`
   through the daemon; webhooks are outbound notifications of
   ledger events, never inbound write authority **[v1-decision]**.
 - **Parity invariant:** same function + input + actor ⇒ same
@@ -946,52 +879,47 @@ pure functions, typed failures, and replays carry the original
 
 ## 10. State machines (normative transitions)
 
-Any transition not listed = `DF-STATE-001`, rejected; ledgered
-only where the failure is domain state (annex C5, e.g.
-`gate.failed`, `claim.rejected`), never as a generic failed
-`function.called`. Transitions are
-performed only by registry functions; direct DB writes by
-surfaces do not exist (REQ-P0-14).
+One machine table, mirroring ADR DF-011/012 exactly (H25). Any
+transition not listed = `DF-STATE-001`. Gated illegal attempts are
+ledgered `action.rejected`; pure validation failures are not.
 
 ```text
-PRD:    draft -> approved -> superseded
-        (new version supersedes; nodes tombstoned, IDs never reused)
+PRD:    draft -> approved -> superseded; draft -> superseded (reason)
 Node:   draft -> approved -> implemented -> verified
-        any -> dropped (drop_reason required)
-        implemented: evidence = succeeded run touching allow_write
-        verified:    evidence = issued claim covering the node
-Task:   queued -> ready (all depends_on done) -> running
-        running -> done (verification evidence recorded)
-                |  failed (retry = new run, budget-capped)
-                |  blocked (open question / failed gate)
-        blocked -> ready | dropped (reason required)
-        done: terminal; reopen = new task
+        draft|approved -> dropped (reason, human); implemented cannot drop
+Task:   queued -> ready (deps done) -> running
+        running -> done (verification evidence) | failed | blocked
+        queued|ready|running -> blocked (open question / gate fail)
+        blocked -> queued (answered/passed; readiness re-evaluated)
+        queued|ready|blocked -> dropped (human, reason); done/failed/
+        dropped terminal; retry = new task with retry_of
 Run:    queued -> running -> succeeded | failed | cancelled | timed_out
-        (exit_code recorded; exit-0-empty-diff = failed)
-Claim:  issued -> superseded | revoked
-        (scope never upgrades in place; upgrade = new claim)
-Gate:   per run: pass | fail | blocked (immutable report;
-        re-run = new report; approval is a separate human event)
+        (exit-0-empty-diff = failed; cap = run.cap_exceeded)
+Claim:  issued -> superseded (same category/subject, NT-81) | revoked
+Gate:   per run pass | fail | blocked (immutable; approval separate)
 Fleet:  eligible -> pending-current -> converged | conflict
-        any -> ineligible-empty | ineligible-archived (reason required)
-        conflict -> eligible only via receipt re-issue or
-                    human-approved retirement (REQ-P3-04)
+        any -> ineligible-* (reason); conflict|ineligible -> eligible
+        (human reclassification, reason)
 Question: open -> answered | deferred (revisit_trigger required)
-Plan:   proposed -> approved -> superseded
+        deferred -> answered | deferred (new trigger) | open (trigger
+        fired) — deferred is never terminal (NT-82)
+Plan:   proposed -> approved -> superseded; proposed -> superseded
+Grant:  active -> revoked; active -> expired (derived at check time)
 ```
 
 ## 11. Invariants INV-F1…F12 (enforcement + counter fixture)
 
 Fixture names normative; repo must contain them under
-`fixtures/` when built. Negative/positive numbers = fix.md §3.
+`fixtures/` when built. Negative tests are ADR DF-005 NT-01..86
+(canonical catalogue; no second list here).
 
 | ID | Enforced at | Counter fixture |
 |---|---|---|
 | F1 status only from evidence | state machines §10 evidence gates; prose fields display-only | task `done` via prose note, no evidence → `DF-STATE-002` |
 | F2 mock ≠ live | category table validation + verifier (§2/§4/§5.2) | neg. 1: `local-suite` for `fleet` → `DF-CLAIM-002` |
 | F3 scope never elided | generated projections; drift test CI | neg. 7: packaging-only rendered live → drift test fails build |
-| F4 identity binding | `Identity` required; no fallback code path | neg. 5 / pos. 18: fallback actor → degraded scope or `DF-IDENT-001` |
-| F5 independent issuer | verifier `min_independent` | self-approved live claim → `DF-CLAIM-007` |
+| F4 identity binding | `IdentitySnapshot` required; degraded recomputed; no fallback | NT-21/22/79/80 |
+| F5 independent issuer | verifier three distinctness vs derived producers | NT-17/18/19/53/54 |
 | F6 ledger replay | hash chain §6; replay verifier | planted chain break / unknown kind → `DF-LEDGER-001/002` at seq |
 | F7 allow_write sandbox | container mount/policy; changed-files check | write outside glob → run failed + `run.escape_blocked` |
 | F8 per-unit fail-closed, `n/N` | fleet report §8.5 (no success field) | neg. 10/11: empty repo crashes batch / partial = success → fixture fails |
@@ -1009,8 +937,11 @@ reports, not diagnostics, unless a caller tries to force them.
 
 ```text
 Diagnostic = {
-  schema: "df.diagnostic/1",
-  code: string,                     // DF-<AREA>-<NNN> from table below
+  document: "df.diagnostic", schema_version: 1,
+  code: string,                     // DF-<AREA>-<NNN> wire code (H24)
+  finding_code?: string,            // ADR SCREAMING_SNAKE finding/error code;
+                                    // mapping below is normative, NT fixtures
+                                    // cite finding_code, CLI exits cite code
   severity: "error" | "warning",    // warnings never substitute for refusal
   message: string,                  // names record/node/path; no bare "invalid"
   entity?: string, entity_id?: Uuid,
@@ -1039,7 +970,7 @@ transport/daemon/sandbox failure · `5` verification divergence
 | `DF-IDENT-001` | identity degraded/mismatched for claimed scope | 2 |
 | `DF-IDENT-002` | silent-fallback identity detected (actor ≠ declared) | 3 |
 | `DF-CAP-001` | actor lacks required capability | 2 |
-| `DF-CAP-002` | self-grant / grant beyond grantor's scope | 2 |
+| `DF-CAP-002` | self-grant (`CAPABILITY_SELF_GRANT`) / grant beyond grantor's scope | 2 |
 | `DF-CAP-003` | human-gate function called by non-human | 2 |
 | `DF-CLAIM-001` | unknown category / table version | 2 |
 | `DF-CLAIM-002` | evidence kind cannot satisfy category (incl. local→live) | 1 |
@@ -1051,6 +982,11 @@ transport/daemon/sandbox failure · `5` verification divergence
 | `DF-CLAIM-008` | SBOM/license/advisory gaps block packaging claim | 1 |
 | `DF-CLAIM-009` | zero evidence / non-pass verdict offered | 1 |
 | `DF-CLAIM-010` | category table weakened without governed change | 3 |
+| `DF-CLAIM-011` | category/policy pin mismatch (`CATEGORY_VERSION_MISMATCH`/`POLICY_VERSION_MISMATCH`) | 1 |
+| `DF-CLAIM-012` | producer/evidence-ids derivation mismatch (`PRODUCER_REFS_MISMATCH`/`EVIDENCE_IDS_MISMATCH`) | 1 |
+| `DF-CLAIM-013` | detail-inconsistent pass (`EVIDENCE_DETAIL_INCONSISTENT`) | 1 |
+| `DF-CLAIM-014` | scope generated-field mismatch / statement lint (`SCOPE_ENVIRONMENT_MISMATCH`/`STATEMENT_SCOPE_LINT`/`COVERAGE_MISMATCH`) | 1 |
+| `DF-CLAIM-015` | supersession mismatch (`SUPERSESSION_MISMATCH`) | 1 |
 | `DF-LEDGER-001` | hash-chain verification failure at seq | 5 |
 | `DF-LEDGER-002` | unknown event kind / seq gap on replay | 5 |
 | `DF-LEDGER-003` | append attempted by non-daemon writer | 3 |
@@ -1083,123 +1019,114 @@ transport/daemon/sandbox failure · `5` verification divergence
 
 ## 13. Validation order (what a builder implements, in order)
 
-1. Parse JSON; check `schema` known. (`DF-SCHEMA-001`)
-2. Schema-validate: required fields, closed enums, formats
-   §0.2, `additionalProperties:false`, conditional rules
-   (§5.1 evidence, §7.4 question, §8.2/8.3 task/run).
-3. Recompute hashes (§0.3); compare stored. (`DF-SCHEMA-002`)
-4. Reference integrity: node/task/evidence/claim/function IDs
-   resolve; IDs unique; task DAG acyclic; edge endpoints exist.
+1. Parse JSON from canonical bytes; reject duplicate keys / non-NFC /
+   floats in hashed kernel documents at boundary. Check
+   `document` + `schema_version` known. (`DF-SCHEMA-001`)
+2. Schema-validate: required fields, closed enums, formats §0.2,
+   `additionalProperties:false`, conditional rules.
+3. Recompute hashes (§0.3) from canonical bytes — never JSONB
+   re-serialization, never trust stored verdict/status/hash.
+   (`DF-SCHEMA-002`)
+4. Reference integrity + uniqueness + task DAG acyclic.
    (`DF-SCHEMA-004/005`)
-5. Identity + capability: actor exists, identity not silently
-   downgraded, capabilities cover the call, human gate honoured.
-   (`DF-IDENT-*`, `DF-CAP-*`)
-6. Category/claim verification (§5.2) for claim paths.
+5. Identity + capability: degraded recomputed (ADR DF-006 table),
+   self-grant/scope-schema checks, human_only, identity-requirement
+   vocabulary. (`DF-IDENT-*`, `DF-CAP-*`)
+6. Claim verification (§5.2 / ADR DF-004): pinned category/policy
+   fetched from ledger projections, producer derivation,
+   detail-consistency recompute, slot matching, generated scope.
    (`DF-CLAIM-*`)
-7. State-machine legality + evidence gates (§10).
-   (`DF-STATE-*`)
-8. Ledger append (daemon only, annex C5 append law): domain
-   event, or `function.called` only for actions with no domain
-   kind; queries/failures append nothing unless domain state.
-   (`DF-LEDGER-*`)
-9. Projections regenerated from records; scope/gaps/`n/N`
-   verbatim; drift check. (INV-F3/F8)
+7. State-machine legality + evidence gates (§10). (`DF-STATE-*`)
+8. Ledger append (daemon only, §6 append law + full-event digest +
+   canonical bytes stored). (`DF-LEDGER-*`)
+9. Projections regenerated; scope/gaps/`n/N` verbatim; drift check.
 
-Steps 1–7 are pure functions of documents + ledger state: no
-clock except recorded `observed_at`/`issued_at` inputs, no
-network. Same inputs → same diagnostics, byte-identical.
+Steps 1–7 pure given documents + ledger state + explicit `now`.
 
 ## 14. JSON examples (abbreviated hashes; shapes normative)
 
-### 14.1 Packaging claim + evidence (DF-22 shape, honest scope)
+### 14.1 Packaging claim (five-label structured scope)
 
 ```json
 {
-  "schema": "df.claim/1",
-  "id": "3f6b0f62-1c4a-4d2e-9a01-000000000001",
-  "category": "packaging",
-  "category_table_version": 1,
-  "scope": "packaging-only",
-  "subject": {
-    "repo": {"owner": "marius-patrik", "repo": "darkfactory-new"},
-    "head_sha": "7473f253819a129933983984d8f624d90caae658",
-    "tree_sha": "1111111111111111111111111111111111111111",
-    "artifact_digests": ["sha256:27e2e37c000000000000000000000000000000000000000000000000000d2012"]
-  },
-  "evidence_ids": ["3f6b0f62-1c4a-4d2e-9a01-000000000002"],
-  "gaps": [],
-  "issuer_id": "3f6b0f62-1c4a-4d2e-9a01-000000000003",
-  "identity": {"actor_id": "3f6b0f62-1c4a-4d2e-9a01-000000000003",
-               "auth": "github-user", "permissions": ["actions:read"],
-               "degraded": false},
+  "document": "df.claim", "schema_version": 1,
+  "id": "0190f62-1c4a-7d2e-9a01-000000000001",
+  "category": "packaging", "category_version": 1,
+  "scope": {"label": "packaging-only", "environment": "ci",
+            "coverage": "darkfactory-new@0.1.0 sha256:27e2…",
+            "exclusions": ["no installation or use anywhere proven"]},
+  "subject": {"kind": "artifact", "name": "darkfactory-new",
+              "version": "0.1.0", "digest": "sha256:27e2e37c000000000000000000000000000000000000000000000000000d2012"},
+  "statement": "Artifact builds and local tests pass.",
   "status": "issued",
+  "issuer": {"actor_id": "0190f62-1c4a-7d2e-9a01-000000000003",
+             "kind": "agent", "display_name": "df-builder",
+             "external_ref": null},
+  "producer_refs": [], "evidence_ids": ["0190f62-1c4a-7d2e-9a01-000000000002"],
+  "gaps": [], "verifier_report_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "policy_version": 1, "supersedes": null,
   "issued_at": "2026-12-27T21:00:00.000Z",
-  "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  "valid_until": "2027-01-26T21:00:00.000Z", "anchored_through_seq": null
 }
 ```
 
-The same subject with `"category": "fleet", "scope": "live"`
-and a `local-suite` evidence record is the §9.1 PRD demo:
-verifier returns `DF-CLAIM-002`, no claim is issued, and the
-rejection is ledgered as `claim.rejected` (domain state, C5).
+Same evidence offered for `fleet` (`fleet-live`) → verifier
+`SLOT_UNSATISFIED` / wire `DF-CLAIM-002`, no claim issued, attempt
+ledgered `action.rejected` with `function: "claim.issue"`.
 
 ### 14.2 Ledger event
 
 ```json
 {
-  "schema": "df.event/1", "seq": 42, "kind": "claim.issued",
-  "actor_id": "3f6b0f62-1c4a-4d2e-9a01-000000000003",
-  "identity": {"actor_id": "3f6b0f62-1c4a-4d2e-9a01-000000000003",
-               "auth": "github-user", "permissions": ["actions:read"],
-               "degraded": false},
-  "entity": "claim",
-  "entity_id": "3f6b0f62-1c4a-4d2e-9a01-000000000001",
-  "payload": {"category": "packaging", "scope": "packaging-only"},
-  "payload_schema_version": 1,
-  "prev_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-  "created_at": "2026-12-27T21:00:00.000Z"
+  "document": "df.event", "schema_version": 1, "seq": 42,
+  "id": "0190f62-1c4a-7d2e-9a01-000000000042", "kind": "claim.issued",
+  "actor": {"actor_id": "0190f62-1c4a-7d2e-9a01-000000000003",
+            "kind": "agent", "display_name": "df-builder",
+            "external_ref": null},
+  "identity": {"actor": {"actor_id": "0190f62-1c4a-7d2e-9a01-000000000003",
+               "kind": "agent", "display_name": "df-builder",
+               "external_ref": null},
+               "credential_ref": "vault:df/builder", "credential_kind": "session",
+               "observed_scopes": [], "scopes_observed_at": null,
+               "delegation": [], "degraded": false,
+               "degradation_reasons": [], "schema_version": 1},
+  "entity": "claim", "entity_id": "0190f62-1c4a-7d2e-9a01-000000000001",
+  "payload": {"category": "packaging",
+              "scope_label": "packaging-only"},
+  "idempotency": {"actor_id": "0190f62-1c4a-7d2e-9a01-000000000003",
+                  "function": "claim.issue", "key": "issue-42"},
+  "function": "claim.issue",
+  "occurred_at": "2026-12-27T21:00:00.000Z",
+  "recorded_at": "2026-12-27T21:00:00.000Z",
+  "prev_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 }
 ```
 
-### 14.3 Task (derived, P1) + call envelope (any surface)
+### 14.3 Call envelope (any surface)
 
 ```json
-{
-  "schema": "df.task/1",
-  "id": "3f6b0f62-1c4a-4d2e-9a01-000000000010",
-  "plan_id": "3f6b0f62-1c4a-4d2e-9a01-000000000011",
-  "node_id": "REQ-P0-03",
-  "title": "local-suite cannot satisfy live category",
-  "allow_write": ["packages/kernel/src/claim/**", "packages/kernel/test/**"],
-  "depends_on": [],
-  "verification": {"invariants": ["INV-F2"],
-                   "commands": ["bun test claim-verifier"],
-                   "evidence_kinds": ["invariant-run", "local-suite"]},
-  "budget": {"wall_clock_sec": 1800, "max_retries": 2},
-  "capabilities": [], "priority": 0, "status": "ready",
-  "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-}
+{"document": "df.call", "schema_version": 1, "function": "claim.verify",
+ "input": {"claim_id": "0190f62-1c4a-7d2e-9a01-000000000001"},
+ "actor_id": "0190f62-1c4a-7d2e-9a01-000000000003",
+ "identity": {"actor": {"actor_id": "0190f62-1c4a-7d2e-9a01-000000000003",
+              "kind": "agent", "display_name": "df-builder",
+              "external_ref": null},
+              "credential_ref": "vault:df/builder",
+              "credential_kind": "session", "observed_scopes": [],
+              "scopes_observed_at": null, "delegation": [],
+              "degraded": false, "degradation_reasons": [],
+              "schema_version": 1}}
 ```
-
-```json
-{"schema": "df.call/1", "function": "claim.verify",
- "input": {"claim_id": "3f6b0f62-1c4a-4d2e-9a01-000000000001"},
- "actor_id": "3f6b0f62-1c4a-4d2e-9a01-000000000003",
- "identity": {"actor_id": "3f6b0f62-1c4a-4d2e-9a01-000000000003",
-              "auth": "local", "permissions": [], "degraded": false}}
-```
-→ `{"ok": true, "value": {"verdict": "pass", "scope": "packaging-only", "gaps": []}, "meta": {"trace_id": "tr-…", "ledger_event": null, "registry_hash": "sha256:…", "exposed_schema_hash": "sha256:…"}}`
-identically via `df claim.verify --json`, `POST
-/v1/functions/claim.verify`, and MCP tool `claim.verify`.
+→ `{"ok": true, "value": {"verdict": "pass", "scope_label": "packaging-only", "gaps": []}, "meta": {"trace_id": "tr-…", "ledger_event": null, "registry_hash": "sha256:…", "exposed_schema_hash": "sha256:…"}}`
+identically via CLI/API/MCP. Task example shape is §8.2 with
+`cap_set` (numbers placeholder).
 
 ## 15. Non-goals of this contract
 
-No wire format for model-gateway internals (typed decisions
-only, PRD REQ-P2-03); no Dockflow panel component contract
-(panel consumes §9 only); no slop IR shapes (reserved seam evidence kind
-`slop-verify`, §2/§5.1, carries slop's report by digest +
-typed producer block once seam 1 opens); no `.df`
-syntax; no multi-user auth model; no merge/publish/spend
-functions exist to contract. Postgres DDL is factory design §3;
-this file contracts the JSON shapes those tables carry.
+No wire format for model-gateway internals; no Dockflow panel
+component contract (gui projection consumes §9 only); no slop IR
+shapes (reserved `slop-verify` carries producer block by digest
+until seam gate); no `.df` syntax; no multi-user auth model; no
+merge/publish/spend functions. Postgres DDL + canonical-bytes
+storage is ADR DF-015; this file contracts the JSON shapes.

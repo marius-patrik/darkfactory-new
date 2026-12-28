@@ -876,6 +876,17 @@ G0–G3-passed IR + open reconciler diffs (DF-110), producing a
 **proposed** plan. Approval is a separate human ledger event
 (`plan.approved`) binding `plan_digest` + `semantic_digest`; any PRD
 semantic change supersedes the plan (approval does not transfer).
+r6 binding (ADR-03 R6-1/R6-4/R6-7): `plan_digest` covers every
+task's `task_digest`; task shape ≡ manifest shape for
+`allow_read/allow_write/verification.argv/caps` (one `Caps`
+schema, no separate `budget`); `allow_read` is mandatory and
+least-privilege like `allow_write` (absent = derivation error,
+whole-tree read only via `fs.read_tree`, never fleet/consumer);
+approval records its ledger seq, which admission verifies while
+recomputing the manifest from the approved task — approval of a
+plan never approves a widened manifest. Human approval is
+authenticated + digest-bound confirm (ADR-03 R6-5), never an
+asserted `actor_id`, never via MCP in P0–P2.
 
 Task record (exact; extends factory-design `tasks` table):
 
@@ -890,13 +901,19 @@ Task record (exact; extends factory-design `tasks` table):
   "allow_read": ["src/gates/**", "prd/**"],
   "depends_on": ["task_01H..."],
   "verification": {
-    "commands": ["bun test src/gates/run.test.ts"],
+    "argv": [["bun", "test", "src/gates/run.test.ts"]],
     "invariants": ["INV-003"],
     "evidence_kinds": ["local-suite"],
     "claim_category": "packaging"
   },
-  "budget": {"wall_clock": "30m", "tokens": 200000, "retries": 2,
-             "caps_source": "default-unratified"},
+  "caps": {"wall_clock_s": 1800, "model_tokens_in": 400000,
+           "model_tokens_out": 30000, "model_calls": 200,
+           "tool_calls": 500, "cpu_cores": 4, "cpu_seconds": 7200,
+           "memory_mb": 8192, "scratch_mb": 2048,
+           "worktree_growth_mb": 200, "output_bytes": 52428800,
+           "pids": 256, "network_bytes": 0, "inodes": 10000,
+           "disk_io_bytes": 1073741824, "retries": 2,
+           "caps_source": "default-unratified"},
   "scope_label": "packaging-only",
   "status": "queued"
 }
@@ -916,14 +933,19 @@ Decomposition rules:
 4. **DAG**: `depends_on` from IR `depends` edges + file-overlap
    serialization (two tasks writing same file are ordered, never
    parallel). Cycle = derivation error naming the cycle.
-5. **Verification block mandatory**: ≥1 command or invariant ref,
+5. **Verification block mandatory**: ≥1 argv entry (no shell
+   strings, ADR-03 R6-3) or invariant ref,
    `evidence_kinds` from the claim category table (DF-113), exit-0-
    empty-diff = failure inherited from old DarkFactory (P2 enforces;
    P1 declares).
-6. **Budgets**: every task carries wall-clock + token + retry caps.
-   Defaults are adjustable CFG values; until Patrik ratifies numbers
-   (plan §9 Q2) they render as `default-unratified` everywhere.
-   Absent budget = derivation error (unlimited is unrepresentable).
+6. **Caps**: every task carries the full ADR-03 `Caps` object
+   (identical schema in task and manifest, r6). Defaults are
+   adjustable CFG values; until Patrik ratifies numbers (plan
+   §9 Q2, after S2.1 probe) they render `default-unratified`
+   everywhere and block P2 entry. Absent caps = derivation error
+   (unlimited is unrepresentable); arithmetic consistency
+   (`tokens_out ≤ wall_clock_s × probe_tok_s` etc.) is checked
+   at derivation and admission (ADR-03 R6-7).
 7. **Sizing**: task touching >N files or >M node_ids is split by
    node boundary or flagged `oversize` for human split; N/M are
    adjustable caps, same labelling rule.
