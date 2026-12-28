@@ -34,6 +34,11 @@ type RunManifest = {
   run_id: string;            // uuid
   task_id: string;           // uuid
   plan_id: string;           // uuid, approved plan only
+  plan_digest: string;       // R6-1: covers task set incl. task_digest
+  semantic_digest: string;   // R6-1: PRD semantic digest approved
+  task_digest: string;       // R6-1: exact approved DF-109 task record
+  approval_event_seq: number;// R6-1: ledger seq of plan.approved
+  deriver_version: string;   // R6-1: admission recompute version
   prd_id: string;            // uuid
   node_id: string;           // PRD node, immutable ID
   actor_id: string;          // executor actor (agent), not human approver
@@ -41,6 +46,12 @@ type RunManifest = {
   repo: string;              // "owner/name"
   base_sha: string;          // 40-hex, pinned at admission
   branch: string;            // DF-202 naming
+  github_expectation: { login: string; id: number;
+                        scope_ceiling: string[] }; // R6-9
+  admission_inputs: object;  // R6-1 closed enumeration, diff-shown
+  aggregate_budget_ref: string; // R6-7 reserve/settle ledger ref
+  allow_read: string[];      // R6-4, DF-201 glob semantics, sorted
+  build_inputs: Array<{path:string; digest:string}>; // R6-4
   allow_write: string[];     // DF-201 glob semantics, sorted, deduped
   capabilities: string[];    // DF-207 grant names, sorted
   network: NetworkPolicy;    // DF-206
@@ -48,13 +59,12 @@ type RunManifest = {
   model: ModelPin | null;    // DF-203; null only for non-model runs
   image_digest: string;      // sha256:… of sandbox image, never a tag
   secret_refs: string[];     // DF-205 refs only, never values (INV-F11)
-  verification: { invariants: string[]; commands: string[];
+  verification: { invariants: string[]; argv: string[][]; // R6-3, no shell
                   evidence_kinds: EvidenceKind[] };
   idempotency_key: string;   // DF-208
 };
-// manifest_digest = sha256(canonical_json(manifest))
-// canonical_json: UTF-8, keys sorted, no insignificant whitespace,
-// arrays in declared order (allow_write/capabilities pre-sorted).
+// manifest_digest = sha256(JCS(manifest))  // R6-12: RFC 8785,
+// duplicate keys refused; annex preimage row cited when landed.
 ```
 
 Rules that follow from the manifest and apply everywhere below:
@@ -95,6 +105,273 @@ meaning; append-only tables keep UPDATE/DELETE revoked.
 
 ---
 
+
+## r6 amendments (2026-12-28, binding; supersede conflicting text below)
+
+Paper fixes for r5 adversarial B (`dfnew-r5-adv-b-execution.md`).
+Where any clause below conflicts with DF-201..209 text, this section
+wins until folded in at build. No build authorized. Two items are
+**flagged, not fixed here**: `governed-e2e` issuability (B-P0-10,
+Patrik tap: second identity/GitHub App timing or honest scope-down)
+and scope/evidence vocabulary + substrate annex (B-P0-12, other
+lane; ADR-02/03/04 approval order must follow the annex tap).
+
+### R6-1. Digest-bound manifest + admission recompute (B-P0-1)
+Manifest additionally carries `plan_digest`, `semantic_digest`
+(PRD), `task_digest`, `approval_event_seq`, `deriver_version`,
+`allow_read`, `github_expectation:{login,id,scope_ceiling[]}`,
+`aggregate_budget_ref`, and `admission_inputs` (below).
+`task_digest` = digest of the exact approved task record (DF-109);
+`plan_digest` covers the task set incl. every `task_digest`.
+Admission is deterministic **re-derivation**: from approved
+plan+task (by digest, approval event seq verified in ledger) the
+admitter recomputes `allow_read/allow_write/capabilities/network/
+secret_refs/caps/model/verification` and requires exact equality
+with the submitted manifest, else `run.rejected{reason:
+'manifest_mismatch', field, expected_digest, observed_digest}`.
+Existence of an approved plan is never sufficient. Fields not
+derivable from the approved task — host, `image_digest`, model pin,
+runtime, `base_sha`, branch — are the closed `admission_inputs`
+enumeration; each is shown in the approval UI/CLI as a manifest
+diff against the plan before first run, and any change to one is a
+new manifest requiring the same digest-bound human confirm (R6-5)
+if it widens capability/network/secret/caps, else ledgered.
+Acceptance: mutate one capability post-approval ⇒ rejection,
+sealed fixture; replay of admission inputs reproduces manifest.
+
+### R6-2. Mount no-widening + snapshots (B-P0-2)
+Static-prefix RW binds are **deleted**. A lane grants exactly the
+paths its glob matches, never a parent directory: literal paths
+get file-level binds; glob lanes get a copy-on-write overlay with
+per-file write mediation (mediator checks the glob before each
+create/modify/delete/rename; non-matching path in an overlaid
+directory is not writable, not merely diff-checked). Overlap
+collapse to widest is forbidden. Host snapshots full-tree content
+hashes (path→sha256, incl. untracked, modes, symlink targets)
+before agent phase and after agent phase; any transient
+modification is therefore attributable even if restored, and
+create-delete is visible as snapshot/overlay journal delta.
+Escape suite grows to ≥7: + modify-verify-restore,
+create-delete staging. S2.3 inherits both.
+
+### R6-3. Verification: argv, fresh container, not self-graded (B-P0-3)
+`verification.commands: string[]` is replaced by
+`verification.argv: string[][]` everywhere (manifest, DF-109
+task, DF-207 `run_command`). No shell anywhere in verification:
+exec is direct argv, fixed minimal env, no expansion; a shell
+metacharacter is a literal argument. `tool.test/build/lint` map
+1:1 to declared argv entries by index, nothing else. Authorship:
+deriver from PRD node or human-approved plan only; a model
+proposal changing argv is a plan edit requiring re-approval.
+Verification runs in a **separate fresh container**: pristine
+`base_sha` tree + extracted in-lane patch only, `network:none`,
+no secret injection, no `tool.shell`, image digest pinned.
+Test/verifier/fixture files are hash-pinned to `base_sha`; a task
+whose lane includes them is explicitly a test-edit task, its
+evidence kind downgrades (never live-satisfying alone), and a
+second untouched invariant suite must also pass. Evidence records
+verifier image digest + per-argv digest + patch digest.
+Agent-phase in-worktree test runs are feedback, never evidence.
+
+### R6-4. `allow_read` restored (B-P0-4)
+Manifest carries `allow_read` (same glob semantics as
+`allow_write`, sorted/deduped, recomputed at admission R6-1).
+Mount plan exposes only read lanes + declared build inputs
+(enumerated in manifest `build_inputs[]` with digests);
+everything else is **absent**, not read-only — including `.git`
+(R6-11), other nodes' PRD, fixtures outside lanes. Whole-tree
+read exists only as capability `fs.read_tree`, default off,
+never grantable for fleet/consumer lanes, and its grant renders
+the exfiltration consequence (in-lane diff/PR-body/transcript
+encoding) at approval. DF-109 task shape ≡ manifest shape for
+`allow_read/allow_write/verification/caps` (one schema, R6-7).
+
+### R6-5. Actor classes, authenticated identity, MCP read-only (B-P0-5)
+Actor classes are closed: `human|operator-agent|executor-agent|
+system|external`. Identity is **authenticated, never asserted**:
+each surface (GUI/panel, CLI, TUI, API, MCP, worker, webhook)
+binds a credential to exactly one class + actor; a caller-supplied
+`actor_id` that does not match the credential is refused and
+ledgered on every surface. Loopback/stdio is not authentication:
+per-class daemon tokens minimum (human credential distinct from
+operator-agent), stored host-side, rotatable, never in a container.
+Human-only functions (`plan.approve`, `capability.grant`,
+`cap.adjust`, `claim.issue` live and non-live, `run.start/cancel`,
+question-answer) require, in addition, a **digest-bound confirm**:
+the human confirms the exact digest being approved/granted/
+issued (plan/manifest/cap-set/claim digest rendered in panel and
+CLI alike — what-you-see-is-what-you-sign); confirm for digest A
+authorizes nothing about digest B. **MCP is read-only in P0–P2**:
+none of the human-only list, nor any write, is MCP-exposed;
+enabling MCP writes later is a new ADR, not a registry toggle.
+All MCP/API read results wrap untrusted fields (issue/PRD prose,
+evidence notes, model text) as labelled data; registry tool
+descriptions are reviewed text, never model-writable. Handshake
+exposes only the exposed-schema hash, never unexposed function
+names. Executor-agent ≠ operator-agent ≠ human in capability
+vocabulary; Annie/an MCP client is `operator-agent` and cannot
+approve, grant, adjust, or issue. ADR-04/DF-301 must mirror this
+(not edited in this lane). Acceptance: planted-instruction
+fixture read via MCP cannot reach a write; forged `actor_id`
+refused on every surface (P0, not P3).
+
+### R6-6. "Local" defined, pin complete, no silent fallback (B-P0-6)
+`local` = model backend on the **same physical host as the
+daemon**, reached via loopback/host-gateway socket only. A model
+on another owned/tailnet host is **not** local under this ADR; it
+becomes admissible only by Patrik tap adopting a tailnet variant
+(mTLS + pinned host identity + declared peer in manifest) —
+flagged, not assumed; `ModelPin.host` differing from daemon host
+is admission rejection until then. `ModelPin` gains:
+`backend_version`, `backend_binary_digest`, `tokenizer_digest`,
+`chat_template_digest`, `adapter_digest|null`, full sampler
+config (temperature, top_p/top_k, seed, max_tokens ceiling,
+stop set), `context_tokens`, `kv_config`. Admission re-verifies
+weights+tokenizer+template digests against the pin (not only a
+7-day probe); where a backend cannot prove a digest, the run may
+proceed only with claim wording downgraded to "configured local,
+not attested local" in every projection — never silently equal.
+Gateway process egress is audited: its network namespace/firewall
+permits no non-loopback egress (declared tailnet peer only under
+the tapped variant); egress log digest ledgered per run.
+**No silent fallback, extended**: no substitution of model, host,
+backend, tokenizer, template, adapter, quantization, or sampler
+on failure/unavailability — failure is `model_unavailable`, a
+substitute is a new manifest. Every model-assisted artifact
+(interpretation, plan proposal, questions, code) records
+provenance `model_pin | external-operator:<class>`; governed/
+self-host wording must not imply executor-locality covers
+operator/cloud authorship. Probe records task success (S2.1
+≥10 trials, P2 entry) beside tok/s/schema; probe invalidation on
+driver/runtime/model change is detected by digest re-check at
+admission, not by calendar alone.
+
+### R6-7. Caps: one schema, aggregate, arithmetic fixed (B-P0-7)
+One cap schema only: DF-109 task `budget` is deleted; task,
+manifest, and DF-204 all carry the identical `Caps` object
+(ADR-02 amended to match). `Caps` gains `cpu_seconds`, `pids`,
+`network_bytes`, `inodes`, `disk_io_bytes`; `cpu_cores` remains
+the concurrency limit, `cpu_seconds` the consumed bound.
+Accounting covers **all phases**: queue/`wait_for_host`,
+interpretation/planning model calls, agent, verification,
+PR/producer phases — unmetered phase = admission defect.
+`retries: n` means at most `n` retries after attempt 1, i.e.
+`attempts ≤ 1+n`, stated wherever rendered. **Aggregate caps**:
+a budget ledger enforces task, project, host, and day aggregates
+with reserve-at-admission / settle-at-exit across attempts and
+fleet lanes; per-project concurrency is a numbered cap in the
+same ledger, not unnumbered config; a lane that would exceed any
+aggregate is rejected/queued visibly, never granted full caps
+per lane. Enforcement is continuous (cgroup limits + host
+watchdog sampling for growth/output/network/inodes), not
+post-run totals; sparse-file/fill-then-delete is caught by
+sampling + overlay journal (R6-2). Cap-kill/cancel grace is
+SIGSTOP first, then kill — no agent execution during grace.
+Per-call `max_tokens = min(remaining tokens_out, remaining
+wall_clock_s × measured_tok_s)`, computed by gateway per call.
+**Arithmetic consistency is an admission check**, not a hope:
+`model_tokens_out ≤ wall_clock_s × probe_tok_s`,
+`model_tokens_in ≤ model_calls × context_tokens`, prompt re-send
+metered into `tokens_in` per call (labelled counted-by). The old
+proposal (1800 s, 20 tok/s, 100k out) is impossible
+(1800×20=36k) and withdrawn; illustrative consistent placeholder:
+wall 1800 s, tokens_out 30000, tokens_in 400000 (≤200 calls ×
+32k context, metered), model_calls 200, tool_calls 500 — still
+`default-unratified`, derived from S2.1 probe before
+ratification, and unratified caps **block P2** (not P1) per
+DF-112. Numbers remain Patrik's after probe data.
+
+### R6-8. Secret + network + shell exfiltration closure (B-P0-8)
+Capability-combination law (admission-enforced): secret injection
+⇒ `network:none` and no `tool.shell` (default off everywhere,
+incl. self-build; per-task grant needs reason in plan approval);
+verification container is secret-free unless the secret is the
+verification input, in which case verification is producer-side
+(DF-209), not sandbox-side. `secret.use:*` + `net.fetch:*` +
+`tool.shell` in one manifest is unrepresentable. Egress allowlist
+entries gain `methods[]`, `path_prefix`, `max_bytes_up`,
+`max_bytes_down`; proxy enforces method+path+bytes, `Host==SNI`,
+no redirects to non-allowlisted/private addresses, resolved-IP
+check at connect. DNS is allowlist-first: names not on the
+allowlist are never resolved (no query-name leak for denied
+hosts). Redaction/scan covers normalized encodings (base64,
+base64url, hex, reversed, chunked/split) of injected values in
+diff, logs, checkpoints, PR body; each run also injects a unique
+canary secret whose appearance anywhere outside its tmpfs file
+is `policy_violation`. Acceptance adds encoded-secret and
+allowlisted-host-upload cases. Refusal counting: total refusals
+count, and any secret/egress refusal ends the run immediately
+(the ≥5 same-capability rule is deleted as gameable).
+
+### R6-9. GitHub adapter resource-bound, least scope (B-P0-9)
+Adapter authority is a per-run resource-scoped token minted
+host-side: `{repo, branch, base_sha, ops[]}`; every operation
+checks its parameters against that binding, not only the
+function name — another repo/branch/head is refusal + ledger.
+Manifest `github_expectation{login,id,scope_ceiling[]}` (R6-1)
+is checked against the identity endpoint at admission and before
+PR creation; token scope **exceeding** the ceiling is admission
+refusal (recording excess is not bounding it), except a
+Patrik-tapped exception recorded as degraded scope (INV-F4).
+Token-scope minimisation is P2-gating, not open. Adoption
+(branch/PR) requires author == expected identity, head/base
+match, and marker digest == ledger manifest digest; otherwise
+`stale_base`/conflict. An adopted branch is **never force-pushed**;
+force-push reset applies only to a branch this run created with
+no PR, ledgered. All model/issue-derived strings (title, body,
+comments) are sanitized/escaped in rendering (markdown stored
+injection), and trailers/markers are treated as forgeable text —
+identity comes from readback + ledger, never from marker alone.
+
+### R6-10. governed-e2e — flagged for Patrik tap (B-P0-10)
+Not fixed in this lane. Until second identity/GitHub App exists,
+`governed-e2e` remains unissuable under reused identity; whether
+it is removed from P2 gate/demo/AC wording or identity work is
+scheduled is Patrik's tap. Paper constraints recorded so the tap
+is informed: any live category requires producer digest pinned
+in evidence, independent verifier **re-readback** (not
+producer-supplied digest alone), workflow-file digest +
+branch-protection readback for `actions-run`, distinct-account
+review readback for `human-review`, and freshness computed from
+ledger receipt time/seq, never producer `observed_at` alone.
+Same re-readback applies to `fleet`/`web-ux` producers.
+
+### R6-11. Host git/patch sandboxing (B-P0-11)
+Host-side git on agent-crafted trees is hardened: `--no-ext-diff
+--no-textconv`, clean/smudge filters, hooks, fsmonitor disabled,
+`core.hooksPath=/dev/null`, submodule recursion off, attribute
+drivers ignored, `core.fsmonitor`/`core.untrackedCache` off.
+`.git` is **absent** in the container (open item closed; no RO
+gitdir, no worktree `.git` pointer). Patch application
+(checkpoint resume, verification patch extraction) is validated
+before touching a real worktree: `git apply --check` in a
+throwaway container (or equivalent sandbox) + path/symlink/mode
+validation + lane re-check (`allow_write`/`allow_read`);
+traversal, symlink escape, submodule, and mode-escalation
+patches are admission rejections. Crafted-`.gitattributes` and
+malicious-patch cases join S2.3/escape suite.
+
+### R6-12. Canonical form; vocabulary fork flagged (B-P0-12, partial)
+`manifest_digest` and all ADR-03 digests use RFC 8785 JCS
+(UTF-16 code-unit key order per JCS, shortest round-trip
+numbers, duplicate-key refusal, NFC strings) — "keys sorted"
+alone is deleted as a spec. Hash fields cite the substrate-annex
+preimage row once the annex lands (other lane); until then the
+JCS rule above is the interim canonical form and any annex
+difference is a manifest schema_version bump, never silent.
+Scope/evidence vocabulary unification is **not** decided here.
+
+### R6-13. Gateway/gateway-adjacent hardening (B P1, cheap now)
+Gateway socket is bound per run (`run_id` + manifest-digest
+token, rate-limited); another container/process cannot spend a
+run's caps or probe its model. `decide` results never widen
+scope/capabilities. Package installs: pre-fetched cache +
+`network:none` preferred; allowlist installs only with
+lockfile integrity hashes verified host-side before container
+start, install scripts under same lanes/caps/network law.
+
+---
+
 ## DF-201 Sandbox: container per run, `allow_write` enforced by mounts + diff
 
 ### Context
@@ -132,19 +409,13 @@ not the only line.
    profile (custom profile = later ADR, not ad-hoc flags).
 3. **Worktree shape.** Host-side executor creates a git worktree at
    `base_sha` on the run branch (DF-202). The container sees the
-   tree at `/workspace` **without a writable `.git`** (`.git` absent
-   or read-only bind of the gitdir metadata needed for read-only
-   `git status/diff`; agent never commits — host commits, DF-202).
-   Mount plan is derived from `allow_write`:
-   - `/workspace` bound read-only;
-   - each `allow_write` entry's *static directory prefix* (path up
-     to first glob metacharacter) bound read-write over the RO tree;
-   - a prefix that does not exist at `base_sha` is created host-side
-     in the worktree before start (empty dir; recorded in manifest
-     derivation, appears in diff only if files land in it);
-   - overlapping prefixes collapse to the widest; a prefix of `.`
-     or `**` (whole tree writable) requires capability
-     `sandbox.whole_tree` (DF-207) and is never a deriver default.
+   tree at `/workspace` **without `.git`** (absent, R6-11; agent
+   never commits — host commits, DF-202). Mount plan is derived
+   from `allow_read` + `allow_write` with **no widening** (R6-2,
+   R6-4): only read lanes + declared build inputs are present;
+   literal write paths are file binds, glob lanes are mediated
+   copy-on-write overlays; a lane of `.`/`**` requires capability
+   `sandbox.whole_tree` (DF-207) and is never a deriver default.
 4. **`allow_write` glob semantics (exact).** Repo-relative POSIX
    paths, matched against the path of each changed file (added,
    modified, deleted, renamed-from, renamed-to — both sides of a
@@ -239,9 +510,7 @@ host class cannot produce `live` evidence (DF-209).
 - Sandbox image contents per project class (one fat image vs
   per-stack images) — decide with first real task; digest pinning
   is already decided either way.
-- Whether read-only `.git` is present at all (agent `git log`
-  usefulness vs metadata leak) — default above is absent-or-RO;
-  tighten to absent unless a task class proves need.
+- ~~Read-only `.git` present?~~ Closed R6-11: absent.
 
 ---
 
@@ -279,8 +548,9 @@ instead of pretending otherwise.
    fallback** to another token, another account, or unauthenticated
    mode — ever; that was the old defect. Required scopes are
    declared per operation in the registry (DF-207); a token with
-   *more* scope than declared is recorded as-is (honest), and
-   scope-minimisation is an open item, not silently assumed.
+   *more* scope than `github_expectation.scope_ceiling` is
+   admission refusal (R6-9), not a recording; scope
+   minimisation gates P2.
 3. **Branch naming (exact).** `df/<task_id_first8>-<node_id_lower>-<slug>`
    where slug is `[a-z0-9-]{1,40}` derived deterministically from
    task title. One branch per task; retries (DF-208) reuse the same
@@ -408,12 +678,17 @@ record or the run does not happen.
    ```ts
    type ModelPin = {
      backend: 'ollama' | 'llama.cpp' | 'vllm';  // extend by ADR only
-     host: string;              // machine identity, e.g. 's002'|'desktop'|'mac'
+     host: string;              // must == daemon host (R6-6 'local')
      model_name: string;        // as served
      model_digest: string;      // sha256 of weights as loaded/verified
      quantization: string;      // e.g. 'Q4_K_M' — part of identity
      context_tokens: number;    // served context, not advertised max
-     sampling: { temperature: number; seed: number | null };
+     backend_version: string; backend_binary_digest: string;
+     tokenizer_digest: string; chat_template_digest: string;
+     adapter_digest: string | null; kv_config: object; // R6-6
+     sampling: { temperature: number; top_p: number; top_k: number;
+                 seed: number | null; max_tokens_ceiling: number;
+                 stop: string[] }; // full sampler, R6-6
    };
    ```
    A run's results are attributable to exactly this pin. Same name +
@@ -549,7 +824,9 @@ still burns the machine and the day. "Adjustable" must not mean
      scratch_mb: number;          // /scratch + /tmp tmpfs
      worktree_growth_mb: number;  // diff size ceiling
      output_bytes: number;        // captured logs/tool output
-     retries: number;             // DF-208 attempt ceiling per task
+     cpu_seconds: number; pids: number; network_bytes: number;
+     inodes: number; disk_io_bytes: number; // R6-7
+     retries: number;             // attempts <= 1+retries (R6-7)
    };
    ```
    All fields required, all positive finite numbers; `null`/absent/
@@ -578,7 +855,7 @@ still burns the machine and the day. "Adjustable" must not mean
    cpu/memory/scratch. Post-run: consumed vs caps recorded in run
    record + PR body (DF-202).
 4. **Hard stop semantics.** On any cap exceeded: agent phase stops,
-   container killed after short grace (proposed 10 s) for log flush,
+   container SIGSTOPped then killed (R6-7: no execution in grace),
    checkpoint taken if possible (DF-201), run ends
    `timed_out` (wall-clock) or `failed` with
    `failure_class:'cap_exceeded'` + dimension named,
@@ -596,8 +873,9 @@ still burns the machine and the day. "Adjustable" must not mean
    nothing. Adjustments ledgered `cap.adjusted` with old/new.
 6. **Proposed defaults — NOT locked** (plan §9.2, Patrik sets
    numbers). Starting proposal for discussion, sized for a local
-   model on one GPU: wall_clock 1800 s, tokens_in 400k,
-   tokens_out 100k, model_calls 200, tool_calls 500, cpu 4,
+   model on one GPU (arithmetic-consistent, R6-7; old 100k-out
+   figure withdrawn as impossible at 20 tok/s): wall_clock 1800 s,
+   tokens_in 400k, tokens_out 30k, model_calls 200, tool_calls 500, cpu 4,
    memory 8192 MB, scratch 2048 MB, worktree_growth 200 MB,
    output 50 MB, retries 2. These are placeholders with the right
    shape; the contract (required, finite, frozen, hard stop) does
@@ -882,8 +1160,8 @@ is assumed (design §10: model proposes structure PRD didn't declare
 2. **Mediated tool surface.** Agent acts only through executor tools:
    `read_file`, `write_file` (lane-checked before write, not just
    mount-checked — error names the lane rule), `list_files`,
-   `search`, `run_command` (requires `tool.shell` or matches a
-   declared verification command exactly), `gateway.decide`
+   `search`, `run_command` (requires `tool.shell`, or argv exactly
+   equals a declared verification argv — R6-3, no shell), `gateway.decide`
    (typed triage). Every call: capability check → argument schema
    validation → execution inside container → result size-capped
    (DF-204 `output_bytes`) → `run_events` row with digest. Tool
@@ -940,9 +1218,8 @@ are measurable and tightenable.
 
 ### Open
 
-- Refusal threshold number; whether `tool.shell` is default-granted
-  for self-build tasks (proposal: yes for seed project, recorded;
-  no for third-party repos).
+- ~~tool.shell default for self-build~~ decided R6-8: off
+  everywhere, per-task grant with reason. Refusal rule: R6-8.
 - Structured tool set completeness vs shell (edit/patch semantics) —
   build-time decision within this contract.
 
@@ -992,9 +1269,9 @@ agent systems generally and in old DarkFactory's history
    manifest_digest || attempt)` for run creation (unique constraint;
    duplicate admission returns existing run, no second container).
    External effects keyed separately:
-   - Branch create: name is deterministic (DF-202); exists-with-same-
-     base = adopt + ledger `github.branch_created{adopted:true}`;
-     exists-with-different-base = `stale_base` failure.
+   - Branch create: name is deterministic (DF-202); adoption only
+     under R6-9 (author/head/base/marker-digest match), never
+     force-pushed; otherwise `stale_base`/conflict.
    - PR open: before creating, adapter searches open PRs by head
      branch + marker comment run_id; found ⇒ adopt, readback,
      ledger; not found ⇒ create draft. Timeout-after-create thus

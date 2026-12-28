@@ -1,6 +1,8 @@
 # darkfactory-new ADR set 01 — P0 truth kernel
 
-Status: **proposed, pending Patrik approval**, 2026-12-27. Design only; no
+Status: **proposed, pending Patrik approval**, r6 truth harmonization
+2026-12-28 (r5 adversarial A §3/§6 applied; contracts amended to this
+file, †imports from contracts applied here). Design only; no
 build code authorized by this file. Repo: `marius-patrik/darkfactory-new`
 (public), plan in `docs/PLAN.md` at commit `84a6338` as reported to this
 track. Sources read for this set:
@@ -36,8 +38,14 @@ acceptance test, open Patrik decision (or `none`). `MUST`/`MUST NOT` are
 normative. Schemas are exact: field names, types, and constraints in this
 file are the contract later code is tested against; changing one is a new
 ADR superseding the old, never an in-place edit after approval. Proposed
-defaults are marked `(default)` so Patrik can approve the set wholesale and
-only override exceptions. Consolidated open decisions: §22.
+defaults are marked `(default)` as proposals only. Approval is
+DF-001..021 **as amended by r6**, each ADR a recorded sub-tap — never
+wholesale-default approval of pre-r6 text (A §6). Consolidated open
+decisions, incl. the load-bearing live-issuability tap (P0-4): §22.
+This file is canonical for the truth kernel; `dfnew-contracts.md` is
+its schema projection. On any remaining conflict this file wins for
+truth semantics and the conflict is a defect to report, not a choice
+for the builder.
 
 ## Decision index
 
@@ -93,13 +101,15 @@ type Claim = {
   statement: string;               // human sentence; display only, never parsed
   status: "issued" | "superseded" | "revoked";
   issuer: ActorRef;                // who issued (DF-006)
-  producer_refs: ProducerRef[];    // runs/sessions that produced the evidence
+  producer_refs: ProducerRef[];    // DERIVED from evidence at issuance (r6 P0-2);
+                                   // caller-supplied value is checked, never trusted
   evidence_ids: Uuid[];            // >= 1; join table claim_evidence
   verifier_report_digest: Digest;  // sha256 of the passing report (DF-004)
   policy_version: number;          // trust policy the verifier ran under
   supersedes: Uuid | null;
   issued_at: Timestamp;            // daemon clock, UTC
-  valid_until: Timestamp | null;   // derived from category freshness; null = no expiry
+  valid_until: Timestamp | null;   // min(slot evidence observed_at)+freshness (r6 P0-10);
+                                   // null only if category freshness is null
   schema_version: 1;
 };
 
@@ -107,7 +117,8 @@ type ClaimScope = {
   label: ScopeLabel;               // coarse label, derived from category, stored
   environment: "local" | "ci" | "consumer" | "production" | "fleet";
   coverage: string;                // exact extent, e.g. "20 repos, 17 converged"
-  exclusions: string[];            // what this claim does NOT cover; may be []
+  exclusions: string[];            // category-mandated exclusions always merged in (r6 P0-11);
+                                   // [] only if category mandates none
   // label is redundant with category by design: projections render the
   // label without joining the category table, so scope cannot be lost
   // by a lazy projection (INV-F3).
@@ -133,11 +144,14 @@ type ClaimSubject =
 
 Rules:
 
-1. `statement` is display-only. No code path may branch on it. A claim
-   whose statement says "live" but whose category is `packaging` is a
-   packaging claim everywhere, and the verifier rejects statement/scope
-   mismatch only via the label rule in DF-004 (finding `SCOPE_LABEL_MISMATCH`
-   applies to structured fields, not prose parsing).
+1. `statement` is display-only for state decisions; no code path may
+   branch on it to widen scope. It is **not** consequence-free (r6
+   P0-11): the verifier lints it — banned scope words
+   (`live|production|deployed|verified`, case-insensitive, whole word)
+   on a claim whose label is not the matching `*-live` label →
+   `STATEMENT_SCOPE_LINT` (NT-60). A lying statement beside a correct
+   label is a false-green vector for the reader and is rejected, not
+   rendered. Structured label mismatch remains `SCOPE_LABEL_MISMATCH`.
 2. `scope.label` MUST equal the label the pinned category version declares
    (DF-003). It is stored, not computed at read time, so a later category
    edit cannot relabel history.
@@ -150,6 +164,39 @@ Rules:
 5. Revocation requires capability `claim.revoke` and a reason code
    (`evidence_invalidated | identity_compromised | issued_in_error |
    subject_changed`); revocation never deletes evidence.
+6. **Scope is generated, not caller-supplied (r6 P0-11).**
+   `scope.environment` is derived from the pinned category
+   (`scope_environment`, DF-003); a draft naming another environment →
+   `SCOPE_ENVIRONMENT_MISMATCH` (NT-58). `scope.coverage` is generated
+   from subject fields per category (fleet: `n/N converged` from counts;
+   artifact: `name@version digest…`; deployment: URL + deployed digest;
+   repo_commit/system/run/prd likewise from identifying fields) — a
+   draft coverage string that differs from the generated string →
+   `COVERAGE_MISMATCH`. Category-mandated exclusions (DF-003) are
+   merged into every claim of that category at issuance and cannot be
+   omitted or emptied (NT-59); caller exclusions may only add.
+7. **Subject matching per variant (r6 §3.2).** `repo_commit`: repo +
+   commit_sha + tree_sha all equal. `artifact`: digest decides;
+   name/version are display and must still match the evidence subject
+   verbatim. `deployment`: normalized URL (scheme+host lowercased,
+   default port removed, no trailing slash except root, no query/
+   fragment) + commit_sha + deployed_digest. `fleet`: fleet_id +
+   manifest_digest + all four counts. `prd`: prd_id + prd_version +
+   ir_digest. `run`: run_id + head_sha. `system`: name + commit_sha +
+   config_digest. Any difference → `SUBJECT_MISMATCH`.
+8. `producer_refs` is derived by the verifier from the evidence
+   records (sorted by actor_id, then root_run_id); a draft whose
+   `producer_refs` differs → `PRODUCER_REFS_MISMATCH` (NT-51), and
+   `evidence_ids` must equal the evidence array's IDs as a set →
+   else `EVIDENCE_IDS_MISMATCH` (NT-52). `gaps` on the claim is the
+   sorted union of evidence `gaps` (derived, †contracts H26), rendered
+   beside the claim on every surface.
+9. Supersession requires same category (version may rise) and same
+   subject kind + identifying subject fields (r6 P1-2); superseding a
+   `fleet` claim with a `packaging` claim → `SUPERSESSION_MISMATCH`
+   (NT-81). A revoked claim may be superseded only by a new claim that
+   cites the revocation reason in coverage/exclusions; otherwise the
+   correction is an orphan claim and must say so in exclusions.
 
 ### Alternatives rejected
 
@@ -183,8 +230,9 @@ Rules:
 
 ### Open Patrik decision
 
-- Scope label set: five labels above `(default)`, or keep binary
-  `packaging-only | live`? Recommendation: five; binary caused #2718.
+- **Patrik tap (A §6 tap 2):** five labels above are the r6 harmonized
+  model (binary deleted from contracts); ratification is his, with the
+  DF-003 category table. Not silently canonical before the tap.
 
 ---
 
@@ -213,7 +261,9 @@ type EvidenceKind =
   | "browser-session"      // deployed UI exercised in a real browser
   | "human-review"         // named human inspected and attested
   | "sbom"                 // SBOM + license scan artifact
-  | "github-readback";     // PR/branch/protection state read back via API
+  | "github-readback"      // PR/branch/protection state read back via API
+  | "fleet-reconcile"      // fleet counts vs manifest (r6 H9, §3.5)
+  | "slop-verify";         // RESERVED: satisfies NO slot until seam gate (r6 H9)
 
 type Evidence = {
   id: Uuid;
@@ -226,9 +276,10 @@ type Evidence = {
   observed_at: Timestamp;          // when the observation happened
   recorded_at: Timestamp;          // when the daemon accepted it
   detail: EvidenceDetail;          // kind-specific, versioned, below
-  log_digest: Digest | null;       // sha256 of full log, stored outside DB
+  log_digest: Digest | null;       // REQUIRED except human-review (r6 H11); sha256 of full log
   artifact_digest: Digest | null;
-  readback_digest: Digest | null;  // required for *-readback kinds
+  readback_digest: Digest | null;  // REQUIRED for consumer/github/registry readback (r6 H12)
+  gaps: string[];                  // sorted; unresolved items (†contracts H11)
   schema_version: 1;
 };
 
@@ -256,18 +307,32 @@ type EvidenceDetail =
   | { kind: "sbom"; format: "spdx-json" | "cyclonedx-json";
       component_count: number; license_violations: string[] }
   | { kind: "github-readback"; repo: string; object: string;
-      observed_state_digest: Digest };
+      observed_state_digest: Digest }
+  | { kind: "fleet-reconcile"; manifest_digest: Digest;
+      counts: { converged: number; ineligible: number;
+                conflict: number; pending: number; total: number } }
+  | { kind: "slop-verify"; producer_block_digest: Digest };
+      // reserved detail; full producer block shape is contracts §5.1,
+      // carried by digest until the seam gate opens the slot
 ```
 
 Rules:
 
-1. **Kind is type-level.** `local-suite` and `invariant-run` are
-   *local kinds*; `consumer-readback`, `registry-install`,
-   `browser-session`, `github-readback` are *live kinds*;
-   `actions-run` is live only if `event` is not a synthetic dispatch by
-   the producer itself (verifier checks `identity` vs producer, DF-007).
+1. **Kind classification is a table, not prose (r6 P0-12).**
+
+   | Class | Kinds |
+   |---|---|
+   | local | `local-suite`, `invariant-run`, `ledger-replay`, `sbom` |
+   | live | `consumer-readback`, `registry-install`, `browser-session`, `github-readback`, `fleet-reconcile` |
+   | conditional-live | `actions-run` — live only if `detail.event` ∈ slot `allowed_events` (†contracts H4) and the run was not a synthetic dispatch by the producer (event `workflow_dispatch` by the producer identity never satisfies a live slot; `pull_request` never satisfies a `*-live` slot, NT-63) |
+   | attestation | `human-review` — proves a named human looked; never by itself a live observation |
+   | reserved | `slop-verify` — satisfies no slot until a governed category change + NTs (seam gate) |
+
    Category slots (DF-003) name kinds explicitly; no kind substitutes
    for another, ever. This is INV-F2 as a type, not a convention.
+   Readback-required kinds (one list, generated into DB check,
+   verifier, and this rule — r6 H12): `consumer-readback`,
+   `github-readback`, `registry-install`.
 2. `verdict = "inconclusive"` exists so producers can record honest
    non-results; it satisfies no slot. `fail` satisfies no slot but is
    recorded and visible (failure is evidence too).
@@ -278,14 +343,49 @@ Rules:
    file storage; DB holds digests. A digest that cannot be resolved to
    bytes at audit time downgrades the evidence to `unverifiable` in
    `claim.verify` output (it does not rewrite history).
-5. `observed_at` may precede `recorded_at` (imported evidence) but
-   freshness (DF-003) is computed from `observed_at`, and
-   `recorded_at - observed_at > 24h` requires capability
-   `evidence.import` and sets `detail` flag via identity snapshot
-   (`imported: true`). Clock skew beyond ±5 min into the future is
-   rejected at record time: `EVIDENCE_FROM_FUTURE`.
+5. **Freshness age (r6 P0-10, single definition).** Age at `now` =
+   `now - effective_observed_at`, where `effective_observed_at` is:
+   the provider timestamp inside the readback (when the detail carries
+   one and it is bound by `readback_digest`), else `observed_at` —
+   **except** for live kinds without a provider timestamp, where age
+   is computed from `recorded_at` (producer-asserted `observed_at`
+   cannot mint freshness for live evidence). A provider timestamp
+   older than the freshness window → stale even if `observed_at = now`
+   (NT-67). `recorded_at - observed_at > 24h` requires capability
+   `evidence.import` and sets `imported: true` on the identity
+   snapshot. Clock skew beyond ±5 min into the future is rejected at
+   record time: `EVIDENCE_FROM_FUTURE`. `claim.verify` `stale` means
+   exactly: would pass except age > category freshness at `now`, or
+   `now > valid_until` — one definition, both checks named in output
+   (NT-68).
 6. Evidence is never edited or deleted. Wrong evidence is countered by a
    revocation of claims using it (DF-001) plus new evidence.
+7. **The verifier recomputes; it never trusts `verdict` (r6 P0-5).**
+   `verdict: "pass"` with contradicting detail →
+   `EVIDENCE_DETAIL_INCONSISTENT` (NT-55, one fixture per kind):
+
+   | Kind | `pass` requires (all recomputed from detail) |
+   |---|---|
+   | `local-suite` | `exit_code = 0` ∧ `tests_failed = 0` ∧ `tests_passed > 0` |
+   | `invariant-run` | `negative_tests_failed = 0` ∧ `negative_tests_passed > 0` |
+   | `ledger-replay` | `projection_digest` equals the digest the verifier is given to compare (claim subject / replay input); `events_replayed = to_seq - from_seq + 1`; head digest present |
+   | `actions-run` | `conclusion = "success"` (†contracts H10) ∧ event ∈ slot `allowed_events` |
+   | `consumer-readback` | readback digest present; fleet subject ⇒ `fleet_counts` present and sums to total |
+   | `registry-install` | readback digest present; integrity non-empty |
+   | `browser-session` | `console_error_count = 0`; ≥1 screenshot digest |
+   | `human-review` | reviewer = identity actor = producer actor (rule 8) |
+   | `sbom` | `license_violations = []` ∧ `gaps = []` (†`requires_sbom_clean`, H4) |
+   | `github-readback` | readback digest present; observed_state_digest present |
+   | `fleet-reconcile` | counts sum to total; manifest_digest = subject manifest_digest |
+   | `slop-verify` | never passes a slot (reserved) |
+
+   Non-empty `gaps` on any slot evidence blocks the slot unless the
+   category explicitly allows gaps for that slot (none in v1).
+8. **`human-review` identity equality (r6 P0-14).**
+   `detail.reviewer.actor_id = identity.actor.actor_id =
+   producer.actor.actor_id`, else `IDENTITY_REQUIREMENT_UNMET`
+   (NT-64). The agent who *recorded* a review is never encoded as
+   producer to manufacture independence (see DF-007 tap).
 
 ### Alternatives rejected
 
@@ -340,9 +440,11 @@ schema:
 
 ```ts
 type ClaimCategory = {
-  category: string;                // "packaging"
+  category: string;                // "packaging" — `kernel` is canonical, never `kernel-internal`
   version: number;                 // >= 1
-  scope_label: ScopeLabel;         // DF-001
+  scope_label: ScopeLabel;         // DF-001, five labels only
+  scope_environment: Environment;  // derived into every claim scope (DF-001 rule 6)
+  mandated_exclusions: string[];   // merged into every claim, cannot be emptied
   description: string;            // what this category does and does not prove
   slots: EvidenceSlot[];           // ALL slots must be satisfied
   min_independent_issuers: number; // DF-007; 0 = self-issue allowed
@@ -359,7 +461,9 @@ type EvidenceSlot = {
   min_count: number;               // distinct evidence records required
   environments: Environment[];     // allowed evidence environments
   distinct_producers: boolean;     // records must come from distinct producers
-  identity_requirements: string[]; // e.g. ["github:authenticated","human:named"]
+  identity_requirements: IdentityRequirement[]; // closed vocabulary, DF-006 r6
+  allowed_events?: string[];       // actions-run only (†contracts H4)
+  requires_sbom_clean?: boolean;   // sbom slot only (†contracts H4)
 };
 ```
 
@@ -369,7 +473,7 @@ V1 category table `(default, pending Patrik)`:
 |---|---|---|---|---|---|
 | `kernel` | `local-verified` | `invariant-run`×1 (local) + `ledger-replay`×1 (local) + `local-suite`×1 (local) | 0 | 7d | `repo_commit`, `system` |
 | `packaging` | `packaging-only` | `local-suite`×1 (local\|ci) + `sbom`×1 (local\|ci) | 0 | 30d | `artifact`, `repo_commit` |
-| `fleet` | `fleet-live` | `consumer-readback`×1 (fleet) + `github-readback`×1 (fleet) | 1 | 24h | `fleet` |
+| `fleet` | `fleet-live` | `consumer-readback`×1 (fleet) + `github-readback`×1 (fleet) + `fleet-reconcile`×1 (fleet) | 1 | 24h | `fleet` |
 | `governed-e2e` | `governed-live` | `consumer-readback`×1 (consumer) + `github-readback`×1 (consumer) + `human-review`×1 (consumer) | 1 | 24h | `repo_commit`, `deployment` |
 | `web-ux` | `web-live` | `browser-session`×1 (production) + `human-review`×1 (production) | 1 | 24h | `deployment` |
 
@@ -393,13 +497,40 @@ Binding rules:
    `ineligible-*` and zero `conflict` repos in the manifest digest
    (DF-012). Partial convergence is a valid claim; binary green is not
    representable.
-5. No category may have a slot satisfiable by `local-suite` alone if its
-   label is any `*-live`. Enforced when a category version is created:
-   validation rejects such a definition (`CATEGORY_DEFINITION_INVALID`).
-   This makes INV-F2 structural for future categories too.
+5. **Category-definition property rule (r6 P0-12).** For any `*-live`
+   label: every slot must require ≥1 live-class kind (DF-002 table),
+   and no slot may list a local/attestation kind as an alternative to
+   a live kind (a slot `kinds: [local-suite, consumer-readback]` is
+   invalid — local-suite alone would satisfy it, NT-61). A live
+   category of only `sbom` + `human-review` is likewise invalid
+   (NT-62). `actions-run` counts as live only with slot
+   `allowed_events` excluding `pull_request` and producer synthetic
+   dispatch (NT-63). Enforced at `category.define`:
+   `CATEGORY_DEFINITION_INVALID`. This makes INV-F2 structural.
 6. Category creation/modification is a gated write
    (`capability: category.define`, human-only in v1). Agents may propose
    via PRD DEC nodes; they cannot define what counts as proof.
+7. **Per-slot identity requirements are listed in the table data, not
+   implied (r6 P0-14).** V1: `web-ux` human-review slot
+   `["human:designated"]`; `governed-e2e` human-review slot
+   `["human:designated"]`; all live readback slots
+   `["github:authenticated", "identity:not-degraded"]`; `kernel` /
+   `packaging` slots `[]` (degraded identity may issue, DF-006).
+   Vocabulary + evaluation: DF-006.
+8. **`packaging` strength is a Patrik tap, not a silent redefinition
+   (r6 H5).** V1 above is the ADR proof (local-suite + sbom-clean,
+   issuable pre-CI, description states no install/use proven). The
+   contracts proof (actions-run + sbom + registry/consumer readback)
+   is stronger and different: if Patrik wants it, it is `packaging`
+   v2 or a sixth category `installable` (label still
+   `packaging-only`), decided at the tap — both meanings never coexist
+   under one name.
+9. Freshness v1: live 24h, `kernel` 7d, `packaging` 30d (§3.3).
+   Contracts' 7d-live / 30d-kernel are deleted. `kernel` 7d vs 30d is
+   part of the same tap; either is honest if stated, 7d is the r6
+   text until he taps otherwise. `valid_until = min(observed_at over
+   slot evidence) + freshness` (DF-001), never `issued_at + freshness`
+   (NT-66).
 
 ### Alternatives rejected
 
@@ -434,8 +565,8 @@ Binding rules:
 
 ### Open Patrik decision
 
-- Category set v1 = the five above incl. `kernel` `(default)`, or the
-  original four? Freshness windows (7d/30d/24h) acceptable `(default)`?
+- **Patrik tap:** category table above incl. `packaging` strength
+  (rule 8) and freshness numbers (rule 9), with DF-007 issuability.
 
 ---
 
@@ -456,8 +587,12 @@ a score, callers will threshold it into green.
 type VerifyInput = {
   claim_draft: Omit<Claim, "id" | "status" | "issued_at" | "verifier_report_digest">;
   evidence: Evidence[];            // full records, not IDs
-  category: ClaimCategory;         // pinned version
-  trust_policy: TrustPolicy;       // DF-007; versioned
+  category: ClaimCategory;         // pinned version, fetched by claim.issue (below)
+  category_digest: Digest;         // content digest of category object as supplied
+  trust_policy: TrustPolicy;       // DF-007; versioned, fetched by claim.issue
+  policy_digest: Digest;           // content digest of policy object as supplied
+  issuer_identity: IdentitySnapshot; // r6 P0-1: makes NT-18 runnable in-verifier
+  issuer_run_ref: ProducerRef | null; // r6 P0-1: root_run_id makes NT-19 runnable
   now: Timestamp;                  // injected; verifier never reads a clock
 };
 
@@ -487,37 +622,69 @@ type FindingCode =
   | "ISSUER_NOT_INDEPENDENT" | "PRODUCERS_NOT_DISTINCT"
   | "DUPLICATE_EVIDENCE" | "EVIDENCE_FROM_FUTURE"
   | "READBACK_DIGEST_MISSING" | "COVERAGE_MISMATCH"
-  | "SUBJECT_KIND_NOT_ALLOWED" | "EVIDENCE_COUNT_INSUFFICIENT";
+  | "SUBJECT_KIND_NOT_ALLOWED" | "EVIDENCE_COUNT_INSUFFICIENT"
+  | "CATEGORY_VERSION_MISMATCH" | "POLICY_VERSION_MISMATCH"
+  | "PRODUCER_REFS_MISMATCH" | "EVIDENCE_IDS_MISMATCH"
+  | "EVIDENCE_DETAIL_INCONSISTENT" | "SCOPE_ENVIRONMENT_MISMATCH"
+  | "STATEMENT_SCOPE_LINT" | "SUPERSESSION_MISMATCH";
 ```
 
 Algorithm (normative order; findings accumulate, never short-circuit, so a
 rejection explains everything wrong at once):
 
-1. Category exists at pinned version, subject kind allowed, scope label
-   equals category label. Else findings, continue where possible.
-2. Deduplicate evidence by ID (`DUPLICATE_EVIDENCE` if repeated — padding
-   a slot with the same record twice is an attack, not a typo).
-3. For each slot: candidate evidence = kind ∈ slot.kinds ∧ verdict=pass ∧
-   environment ∈ slot.environments ∧ subject matches claim subject ∧
-   identity requirements met ∧ not stale at `now` (observed_at within
-   category freshness) ∧ readback digest present where kind requires.
-   Satisfied iff distinct candidates ≥ `min_count` and, if
-   `distinct_producers`, distinct producer actors ≥ `min_count`.
-4. Independence: if `min_independent_issuers > 0`, issuer must be
-   independent of every producer per DF-007, else
-   `ISSUER_NOT_INDEPENDENT`.
-5. Coverage: for `fleet`, compare subject counts
-   (`converged/ineligible/conflict/repo_count`, DF-001) against the
-   manifest identified by `manifest_digest` as reported in the
-   `consumer-readback` evidence detail; mismatch → `COVERAGE_MISMATCH`.
-   The display string `n/N converged` is rendered from structured counts;
-   the verifier never parses it.
-6. Verdict pass iff findings empty. No warnings tier. Anything
-   questionable is a finding; anything not a finding is fine.
+1. **Pinning (r6 P0-3).** `category.category = claim.category` ∧
+   `category.version = claim.category_version`, else
+   `CATEGORY_VERSION_MISMATCH` (NT-49; unknown pinned version remains
+   `CATEGORY_VERSION_UNKNOWN`, NT-12). `trust_policy.version =
+   claim.policy_version`, else `POLICY_VERSION_MISMATCH` (NT-50).
+   Subject kind allowed, scope label = category label, scope
+   environment/coverage/exclusions = generated values (DF-001 rule 6),
+   statement lint (DF-001 rule 1). `claim.issue` MUST fetch the pinned
+   category/policy rows from ledger-projected tables — caller-supplied
+   category/policy objects are never accepted — and the report records
+   `category_digest` + `policy_digest` so replay binds exactly what was
+   judged. "Category exists" is thereby checkable: the fetched row's
+   digest is in the report, and a weaker same-label object cannot be
+   substituted.
+2. Deduplicate evidence by ID (`DUPLICATE_EVIDENCE`). Check
+   `evidence_ids` = evidence array IDs (`EVIDENCE_IDS_MISMATCH`,
+   NT-52) and derived `producer_refs` (DF-001 rule 8, NT-51).
+   **All listed evidence must be `verdict = pass`, subject-matching,
+   and detail-consistent (†contracts P1-1)** — extra failing/stale
+   evidence beside passing evidence fails the claim
+   (`EVIDENCE_VERDICT_NOT_PASS`, NT-56); cherry-picking is not
+   representable.
+3. For each slot: candidate = kind ∈ slot.kinds ∧ verdict=pass ∧
+   **detail-consistent per DF-002 rule 7 (verifier recomputes, never
+   trusts verdict)** ∧ environment ∈ slot.environments ∧ subject
+   matches (DF-001 rule 7) ∧ identity requirements met (DF-006
+   vocabulary) ∧ not stale at `now` (DF-002 rule 5 age) ∧ readback
+   digest present where kind requires ∧ `allowed_events` /
+   `requires_sbom_clean` slot checks pass. Satisfied iff distinct
+   candidates ≥ `min_count` and, if `distinct_producers`, distinct
+   producer actors ≥ `min_count`. **One record fills one slot** unless
+   the category explicitly allows sharing (none in v1); slot
+   assignment is a matching (NT-57).
+4. Independence: if `min_independent_issuers > 0`, issuer (actor,
+   `issuer_identity.credential_ref`, `issuer_run_ref.root_run_id`)
+   must be distinct from every producer derived from evidence, per
+   DF-007, else `ISSUER_NOT_INDEPENDENT` (NT-17/18/19/53/54 — all
+   three distinctness checks are inside the pure verifier and bound
+   by the report digest).
+5. Coverage: for `fleet`, compare subject counts against the
+   `fleet-reconcile` evidence detail counts + manifest_digest (r6
+   §3.5) — not against `consumer-readback` detail alone, whose
+   producer would be grading its own counts. Mismatch →
+   `COVERAGE_MISMATCH`. Display `n/N converged` is rendered from
+   structured counts; the verifier never parses it.
+6. Verdict pass iff findings empty. No warnings tier.
 
-`claim.issue` runs the verifier and, on pass, stores
-`verifier_report_digest` and the full report as a ledger event payload
-(`claim.issued`). `claim.verify` re-runs the verifier over stored inputs
+`input_digest` preimage (DF-016 table): canonical VerifyInput with
+evidence sorted by ID, excluding nothing else — shuffled evidence
+order yields identical input/report digests (AT-004.1; r6 §3.1(d)).
+`claim.issue` fetches pinned category/policy (step 1), runs the
+verifier, and on pass stores `verifier_report_digest` and the full
+report as a ledger event payload (`claim.issued`). `claim.verify` re-runs the verifier over stored inputs
 with a caller-supplied `now` and reports `pass | fail | stale`
 (`stale` = would pass except freshness). Re-verification with the
 original `now` MUST reproduce the original report digest bit-for-bit;
@@ -655,6 +822,69 @@ Storage/secret attacks (DF-015, DF-019):
 | NT-47 | Cap exceeded mid-run (P2, spec frozen now) | hard stop, `run.cap_exceeded` event, no claim from partial run |
 | NT-48 | API-model evidence presented for executor claim (P2) | `IDENTITY_REQUIREMENT_UNMET` (local-only) |
 
+Verifier/input binding (r6, A §5):
+
+| ID | Mutation | Expected |
+|---|---|---|
+| NT-49 | Category object version ≠ pinned `category_version` (weaker slots, same label) | `CATEGORY_VERSION_MISMATCH` |
+| NT-50 | Policy object version ≠ pinned `policy_version` | `POLICY_VERSION_MISMATCH` |
+| NT-51 | `producer_refs` omits an evidence producer | `PRODUCER_REFS_MISMATCH` |
+| NT-52 | `evidence_ids` ≠ evidence array IDs | `EVIDENCE_IDS_MISMATCH` |
+| NT-53 | Issuer same credential, different actor row, issuer identity supplied | `ISSUER_NOT_INDEPENDENT` (NT-18 runnable) |
+| NT-54 | Issuer in producer session tree via `root_run_id` | `ISSUER_NOT_INDEPENDENT` (NT-19 runnable) |
+| NT-55 | Detail-inconsistent `pass`, one fixture per kind: `tests_failed>0`, `negative_tests_failed>0`, `conclusion=failure`, `license_violations` non-empty, replay `projection_digest` mismatch, `console_error_count>0` | `EVIDENCE_DETAIL_INCONSISTENT` |
+| NT-56 | Extra failing evidence listed beside passing | `EVIDENCE_VERDICT_NOT_PASS` |
+| NT-57 | One evidence record filling two slots | slot matching fails, `SLOT_UNSATISFIED` |
+| NT-58 | Scope environment `production` on `packaging` category | `SCOPE_ENVIRONMENT_MISMATCH` |
+| NT-59 | `exclusions: []` on `packaging` (mandated exclusions omitted) | `COVERAGE_MISMATCH` |
+| NT-60 | Statement contains "live" on `packaging-only` claim | `STATEMENT_SCOPE_LINT` |
+| NT-61 | Live category slot kinds `[local-suite, consumer-readback]` | `CATEGORY_DEFINITION_INVALID` |
+| NT-62 | Live category with only `sbom` + `human-review` slots | `CATEGORY_DEFINITION_INVALID` |
+| NT-63 | `actions-run` event `pull_request` / synthetic dispatch by producer for live slot | `EVIDENCE_DETAIL_INCONSISTENT` |
+| NT-64 | `human-review` reviewer ≠ identity actor (or ≠ producer) | `IDENTITY_REQUIREMENT_UNMET` |
+| NT-65 | `web-ux` review by non-designated human | `IDENTITY_REQUIREMENT_UNMET` |
+
+Freshness/time (r6):
+
+| ID | Mutation | Expected |
+|---|---|---|
+| NT-66 | Evidence observed 23h ago, recorded now, live claim | `valid_until = observed+24h` (1h left), not issued+24h |
+| NT-67 | `observed_at = now`, readback provider timestamp old | stale/rejected per DF-002 rule 5 |
+| NT-68 | `claim.verify` after `valid_until` | `stale`, status still `issued`, default list excludes it |
+
+Ledger/replay/anchor (r6):
+
+| ID | Mutation | Expected |
+|---|---|---|
+| NT-69 | Flip `identity` scopes/degraded in stored event | `LEDGER_DIGEST_MISMATCH` at that seq |
+| NT-70 | Swap event `id`s between two events | `LEDGER_DIGEST_MISMATCH` |
+| NT-71 | Duplicate JSON keys / non-NFC / float in hashed payload | boundary rejection, no event |
+| NT-72 | Snapshot head matches, projection forged, prod restore (no CI) | `SNAPSHOT_DIGEST_MISMATCH` |
+| NT-73 | Truncate tail + rewrite anchor file | detected via signed anchor, or claim labelled unanchored |
+| NT-74 | Fork: second DB copy diverges after seq N, both chains valid | anchor/head comparison names fork, neither certifies |
+| NT-75 | Replay payload `schema_version` without upcaster | hard fail naming seq |
+| NT-76 | Genesis payload/trust-root mismatch (schema hash, actor set) | replay refusal |
+
+Identity/capability (r6):
+
+| ID | Mutation | Expected |
+|---|---|---|
+| NT-77 | Self-grant (`granted_by = actor_id`) | `CAPABILITY_SELF_GRANT` (wire `DF-CAP-002`) |
+| NT-78 | Grant beyond grantor's scope | `CAPABILITY_SCOPE_MISMATCH` (wire `DF-CAP-002`) |
+| NT-79 | Degraded truth table: each `credential_kind` × scopes null/stale/missing-timestamp on live slot | per DF-006 table, `IDENTITY_DEGRADED` where stated |
+| NT-80 | Agent-session credential presented as human issuer/reviewer | `IDENTITY_REQUIREMENT_UNMET` (DF-006 rule 8; true credential theft is trust-root residual, stated) |
+
+Machines/registry (r6):
+
+| ID | Mutation | Expected |
+|---|---|---|
+| NT-81 | Supersede `fleet` claim with `packaging` claim | `SUPERSESSION_MISMATCH` |
+| NT-82 | Deferred question answered after trigger; blocked task unblocks | allowed (dead-end regression) |
+| NT-83 | Exposure `true` for surface with no adapter at phase | registry load error |
+| NT-84 | `registry.describe` from MCP client | omits unexposed write functions (exposed-set hash) |
+| NT-85 | Idempotency key reused by different actor/function | no collision |
+| NT-86 | Rejected action retried, same key, fixed payload | succeeds, exactly one success event |
+
 ### Alternatives rejected
 
 - **Positive tests + code review**: #2718 passed exactly that.
@@ -665,8 +895,11 @@ Storage/secret attacks (DF-015, DF-019):
 
 ### Consequences
 
-- P0 is done when NT-01..NT-36, NT-39..NT-46 pass (NT-37/38/47/48 are
-  P2-enforced, spec-frozen here so P2 cannot redefine them weaker).
+- P0 is done when NT-01..NT-36, NT-39..NT-46, NT-49..NT-86 pass
+  except phase-frozen entries named in their rows (NT-37/38/47/48
+  P2-enforced, spec-frozen here so P2 cannot redefine them weaker;
+  NT-80's credential-theft residual is trust-root, DF-006 rule 8).
+  Contracts carries a pointer to this catalogue, not a second list.
 - Fixture files are reviewable by Patrik without reading code.
 - Every future finding/error code ships with its NT entry or CI fails.
 
@@ -770,11 +1003,60 @@ Rules:
    as a superseding ADR — the code must not contain a dormant API path.
 6. **Capability grants** are rows, not config:
    `actor_capabilities(actor_id, capability, scope, granted_by, granted_at,
-   expires_at, revoked_at)`. Scope is structured
-   (`{repos?: string[], categories?: string[], max_cap_policy?: string}`).
-   Expired/revoked/out-of-scope grants fail closed (NT-24, NT-25).
-   Grant/revoke are ledger events; revocation takes effect on next action
-   (no cached authority beyond a single action).
+   expires_at, revoked_at)`. Expired/revoked/out-of-scope grants fail
+   closed (NT-24, NT-25). Grant/revoke are ledger events carrying the
+   scope digest; revocation takes effect on next action (no cached
+   authority beyond a single action).
+7. **Self-grant closure (†contracts `DF-CAP-002`, r6 P0-15).**
+   Self-grant is refused (`CAPABILITY_SELF_GRANT`, NT-77, DB check
+   `granted_by <> actor_id`); granting beyond the grantor's own scope
+   is refused (NT-78). Per-capability scope schema registry (closed;
+   unknown scope keys rejected): `claim.issue`/`claim.revoke`
+   `{categories?: CategoryId[], repos?: string[]}`;
+   `evidence.record` `{kinds?: EvidenceKind[], repos?: string[]}`;
+   `category.define`/`policy.update`/`cap_policy.update`/
+   `capability.admin` `{}` (no scope narrowing — human-only is the
+   control); `ledger.replay` `{}`; `factory.read` `{}`;
+   `evidence.import` `{kinds?: EvidenceKind[]}`. A scope key not in
+   the registry for that capability is a validation error, so NT-25
+   (`repo:a` grant used for `repo:b`) is testable per capability.
+   **`human_only` has one source: `FunctionDef.human_only` (DF-013).**
+   The duplicate `capabilities.human_only` column is deleted (DF-015);
+   no precedence rule is needed because there is one truth.
+8. **Identity-requirement vocabulary (closed, r6 P0-14).**
+   `IdentityRequirement = "human:named" | "human:designated" |
+   "github:authenticated" | "identity:not-degraded" |
+   "local-model:only" | "app:declared"`. Evaluation (pure, in
+   verifier): `human:named` ⇔ identity actor kind `human` ∧
+   credential is a designated human-interactive credential in policy
+   ∧ delegation empty; `human:designated` ⇔ `human:named` ∧ actor ∈
+   `designated_humans` (NT-65); `github:authenticated` ⇔
+   `external_ref` is `github:user:<id>`/`github:app:<id>` ∧
+   `observed_scopes` non-null; `identity:not-degraded` ⇔
+   `degraded = false` recomputed per rule 9; `local-model:only` ⇔
+   actor kind `model` ∧ credential_kind `local-model` (NT-48);
+   `app:declared` ⇔ identity app equals producer app or the
+   difference is declared in the draft (NT-23). An agent-session
+   credential presented as human fails `human:*` (NT-80). Residual,
+   stated plainly: an agent holding Patrik's actual interactive
+   credential is indistinguishable to the kernel — that is a
+   trust-root/credential-custody failure (DF-021), not a check the
+   verifier can perform; claims issued under it are labelled with the
+   credential_ref so the custody question is at least visible.
+9. **Degraded truth table (r6 P1-4).** Degraded is recomputed, never
+   asserted. `credential_kind ∈ {github-oauth, github-pat, gh-cli}`:
+   degraded iff `observed_scopes = null` ∨ `scopes_observed_at =
+   null` ∨ scopes observed >1h before action. `session`: degraded
+   iff delegation chain has an expired step or a step whose grant
+   does not exist / does not cover the capability. `local-model`:
+   degraded iff model digest absent from producer ref. `system`:
+   degraded iff actor kind ≠ `system`. `none`: degraded iff actor
+   kind ≠ `system`. Delegation steps are checked for grant existence
+   + scope + expiry at verification time, not expiry alone (NT-79).
+   Claim-issuer degradation and evidence-identity degradation are
+   separate checks: degraded issuer may issue `kernel`/`packaging`
+   only; degraded evidence identity cannot satisfy a live slot even
+   under a non-degraded issuer.
 
 ### Alternatives rejected
 
@@ -847,6 +1129,22 @@ V1 policy `(default)`: all three distinctness checks `true`;
 `human_issuer_for: ["governed-e2e", "web-ux"]`; `designated_humans:
 [Patrik]`.
 
+> **⚠️ Patrik tap — live issuability (r6 P0-4, A §6 tap 1). As written
+> above, `web-ux` and `governed-e2e` are unissuable solo by
+> construction:** Patrik must produce `human-review` (DF-003) and be
+> the human issuer, and rule 1+3 then rejects him as not independent
+> of himself. A GitHub App does not fix this. r6 does **not** silently
+> scope this down. Options: (a) human-review producer exempt from
+> independence, issuer still designated human, review predates
+> issuance — weaker guarantee stated plainly; (b) second designated
+> human; (c) drop `human_issuer_for` where the human-review slot
+> already forces a human, issuer = independent agent. Recommendation
+> (A): (c) for `web-ux`, (a)-stated for `governed-e2e`. Until Patrik
+> taps, those two categories are **specified but unissuable**, and any
+> gate/demo depending on `governed-e2e` inherits that. `fleet` (no
+> human-review slot) is issuable. `claim.issue` human-gating lives
+> here in trust policy only — not also in the registry (r6 H21).
+
 Rules:
 
 1. Independence is checked against **every** producer of **every**
@@ -857,9 +1155,10 @@ Rules:
    purposes. Producer refs carry `root_run_id`; distinctness compares
    roots (NT-19).
 3. Same human, different hat: Patrik issuing a claim over evidence Patrik
-   produced as `human-review` fails distinct-actor for live categories.
-   The remedy is a second designated human or a lower category — stated
-   in the finding message, not worked around.
+   produced as `human-review` fails distinct-actor for live categories
+   under current text. The remedy is the P0-4 tap above (options
+   a/b/c) — stated in the finding message, not worked around by
+   encoding the recording agent as producer.
 4. `kernel` and `packaging` have `min_independent_issuers: 0`:
    self-issuance allowed, because their labels claim nothing live. The
    label is the honesty mechanism.
@@ -880,25 +1179,28 @@ Rules:
 
 ### Consequences
 
-- Solo-operator reality: `governed-e2e`/`web-ux` claims need Patrik as
-  issuer over agent-produced evidence, or agent issuer over Patrik's
-  human-review + live readbacks where policy allows. The workflow is
-  designed around that, not despite it.
+- Solo-operator reality: as written, `governed-e2e`/`web-ux` cannot be
+  issued at all (P0-4 tap box above). That is the honest consequence
+  until Patrik chooses (a)/(b)/(c); the workflow is designed after
+  the tap, not assumed around it.
 - Stage-B-style release authority (independent human + branch protection)
   remains P5; this ADR is its substrate, not its substitute.
 
 ### Acceptance test
 
 - AT-007.1: NT-17/18/19 fixtures reject with `ISSUER_NOT_INDEPENDENT`.
-- AT-007.2: Agent-produced evidence + Patrik issuer on `web-ux` → pass;
-  same with agent issuer → reject (human_issuer_for).
+- AT-007.2: **Conditional on P0-4 tap.** Pre-tap: `web-ux` fixture with
+  Patrik human-review + Patrik issuer → `ISSUER_NOT_INDEPENDENT`
+  (proves unissuability is detected, not hidden). Post-tap fixture is
+  written to the chosen option and replaces this line by amendment.
 - AT-007.3: Policy v2 tightens; v1 claim re-verifies pass under v1,
   audit-under-v2 reported separately.
 
 ### Open Patrik decision
 
-- Designated humans beyond Patrik (for `web-ux`/`governed-e2e` issuance
-  when he is the evidence producer)? Default: none; those claims wait.
+- **P0-4 tap (blocking, §22 #1):** option (a)/(b)/(c) above, incl.
+  designated humans beyond Patrik — now load-bearing, not "claims
+  wait".
 
 ---
 
@@ -925,7 +1227,8 @@ type LedgerEvent = {
   entity: string;                  // "claim" | "evidence" | "task" | ...
   entity_id: Uuid | null;
   payload: object;                 // kind-specific, versioned, canonicalized
-  idempotency_key: string | null;  // DF-018
+  idempotency: { actor_id: Uuid; function: string; key: string } | null; // DF-018, scoped
+  function: string | null;         // registry function that caused the event
   occurred_at: Timestamp;          // when the thing happened (producer)
   recorded_at: Timestamp;          // daemon clock at append
   prev_digest: Digest;             // digest of seq-1; genesis = 32 zero bytes
@@ -933,19 +1236,22 @@ type LedgerEvent = {
 };
 ```
 
-Digest formula (normative):
+Digest formula (normative, r6 P0-6/§3.4 — full event, identity and
+event `id` inside; the pre-r6 subset formula is deleted):
 
 ```
-digest = sha256(
-  "df-ledger-v1" || 0x00 ||
-  uint64_be(seq) ||
-  prev_digest_bytes ||
-  utf8(kind) || 0x00 ||
-  uint32_be(schema_version) ||
-  canonical_json({actor_id, entity, entity_id, occurred_at,
-                  recorded_at, idempotency_key, payload})
-)
+digest = sha256("df-ledger-v1" || 0x00 || canonical_json(event − digest))
 ```
+
+Every other field is in the preimage: `seq, id, kind, schema_version,
+actor, identity (full snapshot incl. scopes/degraded/credential_ref/
+delegation), entity, entity_id, payload, idempotency, function,
+occurred_at, recorded_at, prev_digest`. Genesis `prev_digest` = 32
+zero bytes, never null; `seq` from 1, gapless. Flipping identity or
+swapping event ids breaks the chain (NT-69/70). Canonical bytes of
+`event − digest` are stored (`event_canonical bytea`, DF-015); digest
+and replay operate on stored bytes, never on JSONB re-serialization
+(r6 P0-7).
 
 Canonical JSON is RFC 8785 (JCS) with the restrictions in DF-016.
 Domain-separation prefix prevents cross-protocol digest reuse.
@@ -974,9 +1280,17 @@ Rules:
    `run.cap_exceeded`, `run.allow_write_violation`, `receipt.verified`,
    `receipt.conflict`, `diff.opened`, `diff.repaired`, `diff.accepted`,
    `fleet.checked`, `fleet.converged`, `fleet.conflict`,
-   `registry.snapshot`, `cap_policy.updated`, `ledger.anchored`.
-   P0 implements the subset its functions emit; the registry is frozen
-   now so P1–P3 cannot invent unversioned kinds.
+   `registry.snapshot`, `cap_policy.updated`, `ledger.anchored`,
+   `ledger.snapshot`, `actor.created`, `plan.superseded`,
+   `run.timed_out`, `run.escape_blocked`, `function.called`.
+   One registry (r6 H18): contracts' `claim.rejected` is deleted —
+   rejected gated attempts are `action.rejected` with
+   `function: "claim.issue"`; `run.cap_hit` is deleted in favour of
+   `run.cap_exceeded`; `function.called` appends **only** for actions
+   with no domain kind, never every call, never beside a domain event
+   (queries never append). P0 implements the subset its functions
+   emit; the registry is frozen now so P1–P3 cannot invent
+   unversioned kinds.
 4. **Payloads are versioned and immutable.** Schema evolution via pure
    upcasters at replay (DF-009); stored bytes never change, digest always
    verifies over stored form.
@@ -986,6 +1300,25 @@ Rules:
    Boundary: if capability/identity/state was evaluated, ledger it.
 6. **No secrets in payloads** (DF-019); boundary scan rejects
    secret-shaped values before append (NT-43).
+7. **Payload schema per kind is closed + versioned (r6 P0-8).** Every
+   kind's payload is a named schema in the registry codebase;
+   `additionalProperties: false`. Payloads carry the full record they
+   project: `actor.created` → Actor; `category.defined` → full
+   ClaimCategory; `policy.updated`/`cap_policy.updated` → full policy;
+   `capability.granted` → grant incl. scope + scope_digest;
+   `evidence.recorded` → full Evidence; `claim.issued` → full Claim +
+   verifier report + slot assignment (`claim_evidence.slot` per
+   evidence id); `claim.superseded`/`claim.revoked` → claim id +
+   superseding id / reason code; `ledger.genesis` → schema_hash,
+   initial actor set, category/policy v1 digests, trust-root
+   inventory digest; `ledger.anchored` → anchor record (DF-009);
+   `ledger.snapshot` → snapshot record (DF-009);
+   `action.rejected` → function, error code, idempotency key if any
+   (rejections do not consume the key, DF-018). Remaining kinds carry
+   entity id + transition fields named in their machine (DF-011/012).
+   Unknown kind or `schema_version` without upcaster = replay hard
+   fail naming seq (NT-30/75). No projection row may contain data
+   that is not derivable from payloads.
 
 ### Alternatives rejected
 
@@ -1013,7 +1346,7 @@ Rules:
 ### Acceptance test
 
 - AT-008.1: 1,000 concurrent append attempts via daemon API → seqs
-  1..1000 gapless, chain verifies, no duplicate idempotency keys.
+  1..1000 gapless, chain verifies, no duplicate (actor, function, key).
 - AT-008.2: NT-26/27/28 mutations each detected at the exact seq.
 - AT-008.3: UPDATE as writer role → permission error; as owner →
   trigger error.
@@ -1037,8 +1370,17 @@ on a fresh DB, or the kernel's state is opinion (plan P0 gate).
 1. **Projections are derived.** Every table except `events` and
    `ledger_head` is a projection rebuildable by replay. Projection code
    is pure per event kind: `(state, event) -> state`, no clock/network/
-   model. Same event stream → byte-identical projection digest
-   (canonical dump of projection tables, DF-016).
+   model. Same event stream → byte-identical projection digest.
+   **Projection-digest spec (r6 P0-8):** digest over canonical dump of
+   exactly these tables, in this order: `actors, claim_categories,
+   trust_policies, cap_policies, actor_capabilities, evidence,
+   claims, claim_evidence` (P1+ tables append in migration order,
+   named in the schema hash). Rows sorted by primary key; each row is
+   its canonical JSON with digests as `sha256:<hex>`, timestamps RFC
+   3339 ms UTC, bytea canonical columns excluded (they are the input,
+   not the projection); `ledger_head`, `snapshots`, and entity
+   `version` counters are excluded and named as exclusions. Preimage
+   row in DF-016 table. Test vectors ship with P0 (DF-016).
 2. **Replay verifier** (`ledger.replay` registry function): streams
    events in seq order, verifies seq gapless, prev-digest chain, and each
    digest; upcasts payloads to current schema via pure upcasters;
@@ -1049,17 +1391,29 @@ on a fresh DB, or the kernel's state is opinion (plan P0 gate).
    failure** (`LEDGER_UNKNOWN_EVENT`, NT-30). Skipping is how state
    silently diverges.
 4. **Snapshots**: a snapshot is `(seq, head_digest, projection_digest,
-   schema_hash, created_at)` plus a DB dump. Replay may start from a
-   snapshot only after verifying its head_digest against the chain at
-   that seq and its projection_digest against a from-genesis replay in
-   CI (not necessarily in prod). Snapshot whose digests mismatch →
+   schema_hash, created_at)` plus a DB dump. Its digest is ledgered
+   (`ledger.snapshot`) **before** any use. Replay/restore may start
+   from a snapshot only after verifying head_digest against the chain
+   at that seq **and** projection_digest against replay — in prod
+   too, not CI only (r6 P0-9; NT-72). Mismatch →
    `SNAPSHOT_DIGEST_MISMATCH` (NT-34), never "close enough".
-5. **Anchors**: periodically (default: every claim issuance of a live
-   category, and daily) the daemon emits `ledger.anchored` and exports
-   `(seq, head_digest)` outside the DB. Truncation of the tail is then
-   detectable (NT-29): a DB alone cannot prove its own completeness —
-   this limitation is stated in every replay report
-   (`anchored_through_seq`).
+5. **Anchors (integrity mechanism, not just location — r6 P0-9).**
+   Anchor record = `{seq, head_digest, projection_digest,
+   anchored_at, signer}` signed by a key held outside the DB
+   (key holder/home is the §22 anchor tap; until tapped, anchor
+   export to private-agents + public repo is **unsigned and labelled
+   as such**, and NT-73's expected outcome is "claim labelled
+   unanchored", not detection). `ledger.anchored` payload is the
+   anchor record. Live-category claim issuance anchors **including**
+   the claim event; the claim record cites `anchored_through_seq ≥
+   its seq` or coverage states `unanchored`. Daily anchoring with a
+   down daemon leaves an unbounded unanchored tail — replay reports
+   state `anchored_through_seq` and the tail length, never imply
+   otherwise. Forks (NT-74): two valid chains diverging after seq N
+   are named a fork by anchor/head comparison; neither certifies.
+   Truncation honesty, in every replay report and README: *chain
+   proves modification/reorder; anchor bounds truncation; neither
+   proves producer honesty.*
 6. **Restore drill is part of the gate**: backup → fresh Postgres/PGlite
    → replay → projection digest equals pre-backup digest. A backup that
    has never been replayed is a hope, not a backup.
@@ -1093,9 +1447,9 @@ on a fresh DB, or the kernel's state is opinion (plan P0 gate).
 
 ### Open Patrik decision
 
-- Anchor home: private-agents file `(default)`, commit into
-  darkfactory-new (public — digest only, safe), or both? Recommendation:
-  both; public anchor is free tamper-evidence.
+- **Patrik tap:** anchor signing key holder + home (private-agents,
+  public repo with branch protection stated as trust root, or both).
+  Location without mechanism is not tamper-evidence (P0-9).
 
 ---
 
@@ -1225,9 +1579,12 @@ under a plan; only approved plans spawn runs.
 passing, subject = run head commit] · `running -> failed` [run failed /
 cap exceeded / allow_write violation] · `queued|ready|running -> blocked`
 [open question or gate fail linked] · `blocked -> queued` [question
-answered / gate passed]. `done`, `failed` terminal; retry = new task
-with `retry_of`. `done` without verification evidence is unrepresentable
-(guard, NT-35).
+answered / gate passed; readiness re-evaluated, never direct to
+`ready`] · `queued|ready|blocked -> dropped` [human only, reason
+required; `running` cannot drop — cancel the run first]. `done`,
+`failed`, `dropped` terminal; retry = new task with `retry_of`. `done`
+without verification evidence is unrepresentable (guard, NT-35).
+(One machine table: contracts §10 mirrors this exactly, r6 H25.)
 
 **Run**: `queued -> running` [sandbox created: container image digest +
 worktree base SHA recorded] · `running -> succeeded` [exit 0 ∧ diff
@@ -1240,8 +1597,14 @@ Checkpoints are events, not states.
 
 **Question**: `open -> answered` [answer matches kind:
 choice/score/noul, answered_by human] · `open -> deferred`
-[revisit_trigger required]. Deferred questions block dependent tasks via
-task `blocked` guard, visibly — deferral is not disappearance.
+[revisit_trigger required] · `deferred -> answered` [trigger fired or
+human answers early] · `deferred -> deferred` [new revisit_trigger
+required] · `deferred -> open` [trigger fired, unanswered]. Deferred
+is never terminal (r6 P1-6, NT-82); deferred questions block dependent
+tasks via task `blocked` guard, visibly — deferral is not
+disappearance. Node `implemented` cannot be dropped (supersede via new
+PRD version); node status under a superseded PRD is frozen as-is and
+rendered with its PRD version.
 
 **Gate run**: not a lifecycle; each gate execution is an immutable record
 with verdict `pass|fail|blocked` + findings. Re-running a gate creates a
@@ -1319,6 +1682,11 @@ authority — the worker acts under its own identity + grants (DF-006).
 **Capability grant**: `active -> revoked` · `active -> expired` (derived
 from `expires_at` at check time, not a stored transition; revocation is
 stored + ledgered).
+Claim supersession constraints are DF-001 rule 9 (same category/subject,
+NT-81). Fleet counts trusted by the verifier come from
+`fleet-reconcile` evidence (DF-004 step 5), reconciled against
+consumer/github readbacks — no single producer supplies both
+observation and counts.
 
 ### Alternatives rejected
 
@@ -1370,12 +1738,15 @@ type FunctionDef = {
   description: string;
   input: ZodSchema;                // -> TS type + JSON Schema (one source)
   output: ZodSchema;
-  exposure: {
-    gui: boolean; cli: boolean; tui: boolean; mcp: boolean;
-    api: boolean; webhook: boolean; worker: boolean;
-  };
-  capability: string | null;       // null only for pure/query read of public data
-  human_only: boolean;
+  exposure: {                      // one surface list (r6 H20): panel = gui
+    gui: boolean; cli: boolean; tui: boolean; mcp: boolean; // projection;
+    api: boolean; webhook: boolean;                        // worker is a
+  };                                                       // client, not a surface
+  capability: string | null;       // singular (r6 H22); null only for pure/query
+                                   // read of public data; scope checked per DF-006
+  human_only: boolean;             // THE human_only source (DF-006 rule 7)
+  destructive: boolean;
+  mcp_write_opt_in?: boolean;      // required true for action exposed on mcp (†)
   idempotent: boolean;             // DF-018
   ledger_event: EventKind | null;  // actions: required; queries: null
   since_version: string;           // registry semver introduced
@@ -1393,7 +1764,7 @@ exposed but gated — see rules):
 | `evidence.record` | action | `evidence.record` | no |
 | `evidence.get` / `evidence.list` | query | `factory.read` | no |
 | `category.define` | action | `category.define` | yes |
-| `category.list` | query | `factory.read` | no |
+| `category.list` / `category.get` | query | `factory.read` | no |
 | `capability.grant` / `capability.revoke` | action | `capability.admin` | yes |
 | `ledger.replay` | action | `ledger.replay` | no |
 | `ledger.head` | query | `factory.read` | no |
@@ -1425,11 +1796,24 @@ Rules:
 5. **Webhooks** are inbound adapters that translate to registry actions
    under a dedicated actor with narrow grants (e.g. `evidence.record`
    for `actions-run` only); webhook payloads are never trusted as state,
-   only as triggers to read back.
+   only as triggers to read back. The readback is performed by the
+   daemon adapter under its pinned credential and the evidence identity
+   is that adapter's snapshot; a forged webhook can at most trigger a
+   readback that contradicts it (r6 P1-10; NT fixture lands with the
+   P2 adapter, rule frozen now).
 6. **Registry snapshot**: registry content hash ledgered at daemon start
    (`registry.snapshot`); clients fetch `registry.describe` and compare
    hash (DF-014 handshake). Adding a function is a registry version bump
    with changelog; removing/renaming is breaking and needs an ADR.
+7. **Dead exposure is a load error (†contracts, r6 P1-9).** Exposure
+   `true` for a surface with no adapter at the current phase refuses
+   registry load (NT-83) — no dead knobs. `registry.describe` returns
+   the **exposed set for the caller's surface** and its
+   `exposed_schema_hash` (DF-016 table); unexposed write functions are
+   not leaked to MCP/any client (NT-84). Full-registry hash is the
+   daemon handshake value only, never a tool-list cache key. MCP write
+   projection requires `mcp_write_opt_in: true` per function on top of
+   `exposure.mcp`.
 
 ### Alternatives rejected
 
@@ -1539,12 +1923,20 @@ DF-011/012 contracts, in the same migration discipline.
 
 ### Decision
 
-Conventions: `id uuid PK` (UUIDv7, app-generated, DF-016);
-`timestamptz` UTC; digests `bytea` with `check (octet_length(digest)=32)`;
-enums as `text + CHECK` (migratable without enum-type surgery); JSONB
+Conventions: `id uuid PK` (UUIDv7, daemon-generated, DF-016; client
+IDs rejected); `timestamptz` UTC; digests `bytea` with
+`check (octet_length(digest)=32)`; enums as `text + CHECK`;
+**canonical bytes are stored, JSONB is derived (r6 P0-7):** every
+JSONB column that feeds a digest has a sibling `<col>_canonical bytea`
+holding the exact canonical byte string that was hashed; digest and
+replay operate on bytes; JSONB is an index/query aid verified equal
+to `parse(canonical bytes)` by trigger. JSONB alone never feeds a
+digest (Postgres reorders keys, drops duplicates, normalizes numbers
+— a re-serialization is not the hashed bytes). Duplicate keys /
+non-NFC / floats in hashed kernel documents are rejected at the
+boundary before storage (NT-71), never normalized silently. JSONB
 only for versioned shapes with sibling `schema_version int NOT NULL`
-(NT-45); no soft deletes (tombstone/supersede); FKs `ON DELETE RESTRICT`
-everywhere in kernel.
+(NT-45); no soft deletes; FKs `ON DELETE RESTRICT` everywhere.
 
 ```sql
 create table actors (
@@ -1558,15 +1950,17 @@ create table actors (
 
 create table capabilities (
   name text primary key,               -- 'claim.issue'
-  description text not null,
-  human_only boolean not null default false
+  description text not null
+  -- human_only lives ONLY on FunctionDef (DF-013/006 r6); no column here
 );
 
 create table actor_capabilities (
   id uuid primary key,
   actor_id uuid not null references actors(id),
   capability text not null references capabilities(name),
-  scope jsonb not null default '{}',   -- {repos:[],categories:[]}
+  scope jsonb not null default '{}',   -- per-capability schema registry (DF-006)
+  scope_canonical bytea not null,
+  scope_digest bytea not null check (octet_length(scope_digest) = 32),
   schema_version int not null,
   granted_by uuid not null references actors(id),
   granted_at timestamptz not null,
@@ -1574,7 +1968,8 @@ create table actor_capabilities (
   revoked_at timestamptz,
   revoked_by uuid references actors(id),
   check (revoked_at is null or revoked_by is not null),
-  check (expires_at is null or expires_at > granted_at)
+  check (expires_at is null or expires_at > granted_at),
+  check (granted_by <> actor_id)       -- self-grant refused (NT-77)
 );
 create index on actor_capabilities (actor_id, capability)
   where revoked_at is null;
@@ -1585,7 +1980,12 @@ create table claim_categories (
   scope_label text not null check (scope_label in
     ('packaging-only','local-verified','fleet-live','governed-live','web-live')),
   description text not null,
+  scope_environment text not null check (scope_environment in
+    ('local','ci','consumer','production','fleet')),
+  mandated_exclusions text[] not null default '{}',
   slots jsonb not null,                -- EvidenceSlot[] (DF-003)
+  slots_canonical bytea not null,
+  content_digest bytea not null check (octet_length(content_digest) = 32),
   min_independent_issuers int not null default 0 check (min_independent_issuers >= 0),
   freshness_seconds bigint check (freshness_seconds is null or freshness_seconds > 0),
   subject_kinds text[] not null,
@@ -1598,6 +1998,8 @@ create table claim_categories (
 create table trust_policies (
   version int primary key check (version >= 1),
   policy jsonb not null,               -- TrustPolicy (DF-007)
+  policy_canonical bytea not null,
+  content_digest bytea not null check (octet_length(content_digest) = 32),
   schema_version int not null,
   created_by uuid not null references actors(id),
   created_at timestamptz not null
@@ -1608,24 +2010,37 @@ create table evidence (
   kind text not null check (kind in
     ('local-suite','invariant-run','ledger-replay','actions-run',
      'consumer-readback','registry-install','browser-session',
-     'human-review','sbom','github-readback')),
+     'human-review','sbom','github-readback','fleet-reconcile',
+     'slop-verify')),
   verdict text not null check (verdict in ('pass','fail','inconclusive')),
   subject jsonb not null,
-  subject_kind text not null,          -- generated from subject->>'kind'
+  subject_canonical bytea not null,
+  subject_kind text generated always as (subject->>'kind') stored,
   environment text not null check (environment in
     ('local','ci','consumer','production','fleet')),
-  producer jsonb not null,             -- ProducerRef
+  producer jsonb not null,             -- ProducerRef incl. root_run_id
   producer_actor_id uuid not null references actors(id),
   identity jsonb not null,             -- IdentitySnapshot (DF-006)
+  identity_canonical bytea not null,
+  identity_actor_id uuid generated always as
+    ((identity->'actor'->>'actor_id')::uuid) stored,
   detail jsonb not null,               -- EvidenceDetail (DF-002)
+  detail_canonical bytea not null,
+  detail_kind text generated always as (detail->>'kind') stored,
+  gaps text[] not null default '{}',
   observed_at timestamptz not null,
   recorded_at timestamptz not null,
   log_digest bytea check (log_digest is null or octet_length(log_digest) = 32),
   artifact_digest bytea check (artifact_digest is null or octet_length(artifact_digest) = 32),
   readback_digest bytea check (readback_digest is null or octet_length(readback_digest) = 32),
   schema_version int not null,
-  check (kind not in ('consumer-readback','github-readback')
-         or readback_digest is not null),
+  check (kind not in ('consumer-readback','github-readback',
+                      'registry-install')
+         or readback_digest is not null),   -- H12 one list
+  check (kind = 'human-review' or log_digest is not null),
+  check (detail_kind = kind),
+  check (identity_actor_id = producer_actor_id
+         or kind <> 'human-review'),        -- DF-002 rule 8 (full equality in verifier)
   check (subject ? 'kind' and detail ? 'kind')
 );
 create index on evidence (kind, verdict, observed_at desc);
@@ -1637,8 +2052,15 @@ create table claims (
   category text not null,
   category_version int not null,
   scope jsonb not null,                -- ClaimScope (DF-001)
-  scope_label text not null,           -- = scope->>'label', checked in app + trigger
+  scope_canonical bytea not null,
+  scope_label text generated always as (scope->>'label') stored
+    check (scope_label in ('packaging-only','local-verified',
+      'fleet-live','governed-live','web-live')),
   subject jsonb not null,
+  subject_canonical bytea not null,
+  producer_refs jsonb not null,        -- derived (DF-001 rule 8)
+  gaps text[] not null default '{}',  -- derived union of evidence gaps
+  anchored_through_seq bigint,
   statement text not null,
   status text not null check (status in ('issued','superseded','revoked')),
   issuer_id uuid not null references actors(id),
@@ -1660,7 +2082,9 @@ create table claim_evidence (
   claim_id uuid not null references claims(id),
   evidence_id uuid not null references evidence(id),
   slot text not null,                  -- slot this evidence satisfied
-  primary key (claim_id, evidence_id)
+  primary key (claim_id, evidence_id),
+  unique (claim_id, slot, evidence_id) -- one record, one slot (NT-57):
+                                       -- enforced with verifier matching
 );
 
 create table ledger_head (
@@ -1673,25 +2097,55 @@ create table ledger_head (
 create table events (
   seq bigint primary key,              -- gapless, daemon-allocated (DF-008)
   id uuid not null unique,
-  kind text not null,
+  kind text not null check (kind in (  -- DF-008 registry, exact
+    'ledger.genesis','category.defined','policy.updated',
+    'capability.granted','capability.revoked','identity.degraded',
+    'action.rejected','evidence.recorded','claim.issued',
+    'claim.superseded','claim.revoked','prd.compiled','prd.approved',
+    'prd.superseded','gate.passed','gate.failed','gate.blocked',
+    'question.asked','question.answered','question.deferred',
+    'plan.proposed','plan.approved','plan.superseded','task.queued',
+    'task.ready','task.blocked','task.done','task.failed',
+    'run.started','run.checkpoint','run.succeeded','run.failed',
+    'run.cancelled','run.timed_out','run.cap_exceeded',
+    'run.allow_write_violation','run.escape_blocked',
+    'receipt.verified','receipt.conflict','diff.opened',
+    'diff.repaired','diff.accepted','fleet.checked','fleet.converged',
+    'fleet.conflict','registry.snapshot','cap_policy.updated',
+    'ledger.anchored','ledger.snapshot','actor.created',
+    'function.called')),
   schema_version int not null,
   actor_id uuid not null references actors(id),
   identity jsonb not null,
+  identity_canonical bytea not null,
+  identity_actor_id uuid generated always as
+    ((identity->'actor'->>'actor_id')::uuid) stored
+    check (identity_actor_id = actor_id),
   entity text not null,
   entity_id uuid,
   payload jsonb not null,
-  idempotency_key text unique,
+  payload_canonical bytea not null,
+  event_canonical bytea not null,      -- canonical(event - digest); hashed bytes
+  function_name text,
+  idempotency_key text,
+  request_digest bytea check (request_digest is null
+    or octet_length(request_digest) = 32),
+  result_entity_id uuid,
   occurred_at timestamptz not null,
   recorded_at timestamptz not null,
   prev_digest bytea not null check (octet_length(prev_digest) = 32),
   digest bytea not null unique check (octet_length(digest) = 32)
 );
+create unique index events_idempotency_uq on events
+  (actor_id, function_name, idempotency_key)
+  where idempotency_key is not null;   -- scoped, not global (NT-85)
 create index on events (entity, entity_id, seq);
 create index on events (kind, seq);
 
 create table cap_policies (
   version int primary key check (version >= 1),
   policy jsonb not null,               -- CapPolicy (DF-020)
+  policy_canonical bytea not null,
   schema_version int not null,
   created_by uuid not null references actors(id),
   created_at timestamptz not null
@@ -1726,16 +2180,26 @@ applied by daemon owner command, never auto-applied by clients
 (DF-014). `schema_hash = sha256(canonical list of (filename, file
 digest))`. Identical migration set MUST apply cleanly to Postgres 17 and
 PGlite; CI runs both (NT-44). No extensions beyond core in P0
-(`gen_random_uuid` is core; UUIDv7 is app-generated anyway). PGlite
+(UUIDv7 is daemon-generated; DB UUID generation is not used for kernel IDs). PGlite
 limits accepted: single process (daemon), no concurrent external
 connections, file-based backup via snapshot+copy while daemon quiesced
 or via logical dump.
 
 JSONB discipline: every JSONB column's shape is a Zod schema in the
-registry codebase; DB checks enforce presence of discriminator fields;
-app validates full shape before write; replay validates on read.
-Generated columns (`subject_kind`, `scope_label`) exist only as index/
-check aids and are verified equal to JSONB content by trigger.
+registry codebase; DB checks enforce discriminator fields and the
+generated columns above are actual `generated always as … stored`
+columns in the DDL (r6 P1-5 — "verified by trigger" is not asserted
+for columns that are not generated). Triggers verify each JSONB
+column equals `parse(<col>_canonical)` and each canonical column
+re-hashes to its content digest where one exists. App validates full
+shape before write; replay validates on read, from canonical bytes.
+
+PGlite parity is **not** claimed identical (r6 P1-7): roles/triggers/
+`FOR UPDATE`/`SKIP LOCKED` semantics in single-process PGlite are
+unproven. Permission-error NTs (NT-32, AT-001.1, AT-015.3) are scoped
+to server-Postgres mode until a spike proves them in PGlite; PGlite
+mode wording is downgraded accordingly and the storage-mode tap
+(§22) follows the spike, not precedes it.
 
 ### Alternatives rejected
 
@@ -1765,8 +2229,9 @@ check aids and are verified equal to JSONB content by trigger.
 
 ### Open Patrik decision
 
-- PGlite-until-when: switch to server Postgres at P3 fleet `(default)`,
-  or server from day one on the dashboard VM?
+- **Patrik tap after spike:** PGlite vs server Postgres (P1-7 above);
+  approving before the spike approves NTs that may not run in the
+  default mode.
 
 ---
 
@@ -1783,18 +2248,45 @@ verification, replay digests, and claim report digests simultaneously.
 1. **IDs**: UUIDv7 (time-ordered), generated by the daemon, lowercase
    hyphenated text form. Ordering authority is ledger `seq`, never ID
    time. Client-supplied IDs are rejected for kernel entities.
-2. **Canonical JSON**: RFC 8785 (JCS) with kernel restrictions:
-   strings NFC-normalized (reject non-NFC at boundary), numbers must be
-   safe integers or finite decimals with JCS serialization (NaN/Infinity
-   unrepresentable), no duplicate keys (parser rejects), digests encoded
-   as `"sha256:<64 lowercase hex>"` strings inside JSON, timestamps as
-   RFC 3339 UTC with millisecond precision (`2026-12-27T23:28:20.000Z`).
-   `bytea` columns hold raw 32 bytes; APIs render the string form.
-3. **Digests**: SHA-256 everywhere in v1, domain-separated per use:
-   `df-ledger-v1` (DF-008), `df-verify-report-v1`, `df-projection-v1`,
-   `df-schema-v1`, `df-anchor-v1`. Algorithm agility: digest strings
-   carry the algorithm prefix so a future `sha3-256:` migration is
-   representable without ambiguity.
+2. **Canonical JSON**: RFC 8785 (JCS) exactly. The canonicalizer does
+   **no** Unicode normalization; the DF boundary **rejects non-NFC**
+   input (r6 §3.1(b)) so shared fixture digests match slop for NFC
+   inputs and DF simply refuses the rest — no "[shared with slop]"
+   identity is claimed beyond that subset until the shared fixture
+   corpus proves it in both CIs. Kernel restrictions are *rejections*:
+   duplicate keys, non-finite numbers, and **floats in hashed kernel
+   documents (integers only** — ban `1.0` ambiguity, NT-71). Digests
+   encoded as `"sha256:<64 lowercase hex>"` inside JSON, timestamps
+   RFC 3339 UTC ms. `bytea` holds raw 32 bytes; APIs render strings.
+3. **Hash preimage table (normative, r6 §3.1(c)).** Generic `*_hash`
+   removal is banned (it strips nested provenance hashes). A digest
+   field without a row is a validation error. Every digest is
+   `sha256(domain || 0x00 || canonical(preimage))` unless the row
+   says external bytes:
+
+   | Digest | Domain | Preimage (fields excluded) |
+   |---|---|---|
+   | ledger event `digest` | `df-ledger-v1` | full event (only `digest`) |
+   | verifier report digest | `df-verify-report-v1` | full VerifyReport (none; report carries no digest field) |
+   | verify `input_digest` | `df-verify-input-v1` | VerifyInput, evidence sorted by id (none) |
+   | `projection_digest` | `df-projection-v1` | DF-009 table dump (exclusions named there) |
+   | `schema_hash` | `df-schema-v1` | sorted `(filename, file digest)` list (none) |
+   | `registry_hash` | `df-registry-v1` | full registry content (its `content_hash`) |
+   | `exposed_schema_hash` | `df-exposed-schema-v1` | per-surface exposed-only projection (none) |
+   | anchor digest | `df-anchor-v1` | anchor record (signature) |
+   | category/policy `content_digest` | `df-category-v1` / `df-policy-v1` | full object (its `content_digest`) |
+   | grant `scope_digest` | `df-grant-scope-v1` | `{actor_id, capability, scope}` (none) |
+   | PRD-IR `semantic_hash` | `df-prd-semantic-v1` | doc (both hashes, every `span`/`origin` recursively) |
+   | PRD-IR `artifact_hash` | `df-prd-artifact-v1` | doc (both hashes; span kept) |
+   | document `content_hash` | per-document `df-<kind>-v1` | doc (only `content_hash`; nested digests kept) |
+   | `log/artifact/readback/image/model/source` digests | — | external bytes, recomputed from those bytes |
+
+   Algorithm agility: digest strings carry the algorithm prefix so a
+   future `sha3-256:` migration is representable without ambiguity.
+   Envelope (r6 H28): records carry integer `schema_version` + a
+   document-kind field; contracts' `schema: "df.x/1"` string is
+   deleted. Strictness is kept (†): unknown kind/version/field/enum
+   = refusal; additive change bumps `schema_version`.
 4. **Time**: all stored timestamps UTC `timestamptz`; daemon clock is
    the only `recorded_at` source; producer `observed_at`/`occurred_at`
    are claims by the producer, sanity-checked (±5 min future bound,
@@ -1823,9 +2315,9 @@ verification, replay digests, and claim report digests simultaneously.
 
 ### Acceptance test
 
-- AT-016.1: JCS test vectors (RFC 8785 appendix + kernel restrictions)
-  pass; non-NFC string, duplicate key, NaN, abbreviated SHA each rejected
-  at boundary with typed errors.
+- AT-016.1: JCS test vectors (RFC 8785 appendix + kernel restrictions
+  + shared fixture corpus) pass; non-NFC string, duplicate key, float,
+  NaN, abbreviated SHA each rejected at boundary with typed errors.
 - AT-016.2: Same payload hashed by daemon and by independent fixture
   implementation → identical digest.
 
@@ -1916,14 +2408,29 @@ part.
    `LEDGER_CHAIN_BROKEN`, `LEDGER_HEAD_MISMATCH`,
    `LEDGER_UNKNOWN_EVENT`, `SNAPSHOT_DIGEST_MISMATCH`,
    `SECRET_VALUE_FORBIDDEN`, `CATEGORY_DEFINITION_INVALID`,
-   `VALIDATION_FAILED`, `NOT_FOUND`, `DAEMON_READ_ONLY`.
+   `VALIDATION_FAILED`, `NOT_FOUND`, `DAEMON_READ_ONLY`,
+   `CATEGORY_VERSION_MISMATCH`, `POLICY_VERSION_MISMATCH`,
+   `PRODUCER_REFS_MISMATCH`, `EVIDENCE_IDS_MISMATCH`,
+   `EVIDENCE_DETAIL_INCONSISTENT`, `SCOPE_ENVIRONMENT_MISMATCH`,
+   `STATEMENT_SCOPE_LINT`, `SUPERSESSION_MISMATCH`,
+   `CAPABILITY_SELF_GRANT`.
    Codes are contract; messages are explanation. Callers branch on code.
-2. **Idempotency**: every action function accepts `idempotency_key`
-   (client-generated UUID). Daemon stores key + request digest + result
-   reference in the event row. Same key + same request → original result
-   returned, no new event. Same key + different request →
-   `IDEMPOTENCY_CONFLICT` (NT-33). Keys retained for ledger lifetime
-   (they are in the ledger).
+   **One code system (r6 H24):** wire/diagnostic code is contracts'
+   `DF-<AREA>-<NNN>` with exit code (§12 there); the finding/error code
+   above travels as the `finding_code` field. Mapping table is
+   contracts §12; NT fixtures cite finding codes, CLI exits cite
+   `DF-*`. Neither system exists without the mapping.
+2. **Idempotency (†contracts required-for-actions, r6 P1-3/H23):**
+   every **action** function requires `idempotency_key`
+   (`^[A-Za-z0-9_-]{1,128}$`); queries/pure functions reject it.
+   Scope is `(actor_id, function, key)` — never global (NT-85).
+   Daemon stores request digest + result entity in the event row
+   (DF-015 columns). Same scope + same request → original result, no
+   new event. Same scope + different request →
+   `IDEMPOTENCY_CONFLICT` (NT-33). **Only successful actions consume
+   the key**; rejections are ledgered without consuming it, so a
+   corrected retry with the same key succeeds (NT-86). Keys retained
+   for ledger lifetime.
 3. **Optimistic concurrency**: mutable projection rows carry `version`;
    transitions require `expected_version`; mismatch →
    `VERSION_CONFLICT`, caller re-reads. No long-held locks across client
@@ -1993,6 +2500,16 @@ to publish, ledger-export, and demo without a redaction pass.
 5. **CI secret scan** on the public repo from first commit (plan R8),
    including fixtures; NT-43 fixtures use synthetic secret-shaped strings
    that are themselves allowlisted by exact digest in scanner config.
+6. **Scanner limits stated honestly (r6 P1-8):** pattern scanning is
+   defence in depth, not a guarantee — encoded/split/novel-format
+   secrets, private repo names, PII, and machine paths in free text
+   are not secret-shaped. Free text is therefore allowlisted by field:
+   only `statement`, `coverage` (generated, DF-001), `exclusions`,
+   and `description` may contain prose, each scanned + length-capped;
+   fleet evidence follows a redaction checklist (repo names in fleet
+   coverage are publishable only for public repos). NT-43 fixture
+   allowlist entries are exact-digest + synthetic-marker + expiry,
+   never a reusable bypass list.
 
 ### Alternatives rejected
 
@@ -2067,8 +2584,12 @@ Rules:
    as such.
 3. **Adjustable means versioned**: `cap_policy.update` (human-only,
    DF-013) creates version+1; old runs keep their pinned version.
-   Defaults `(default, pending Patrik numbers)`: wall-clock 1800s,
-   tokens 200k, retries 2, parallel 2, network `none`, cost 0.
+   Defaults are **placeholder, unapproved numbers** (r6 P1-12):
+   wall-clock 1800s, tokens 200k, retries 2, parallel 2, network
+   `none`, `max_cost_czk` 0. Approving ADR-01 does **not** approve
+   cap numbers; they are set after a hardware probe (§22). CapSet
+   above is the one cap schema (r6 H30): contracts `Budget` /
+   `max_cost_cents` are deleted; currency is CZK.
 4. **Network default none**: sandbox egress only via capability-scoped
    allowlist (e.g. package registry for a named task); egress attempts
    outside allowlist fail the run and ledger
@@ -2101,8 +2622,8 @@ Rules:
 
 ### Open Patrik decision
 
-- Cap default numbers (plan §9.2) before P2; P0 needs only the shape.
-  Defaults above stand until he overrides.
+- Cap numbers after hardware probe, before P2; P0 needs only the
+  shape. Placeholder numbers above approve nothing.
 
 ---
 
@@ -2166,8 +2687,12 @@ proof. This ADR states what is trusted, by whom, and how trust transfers.
 
 - AT-021.1: First `kernel` claim record shows human issuer, evidence
   kinds `invariant-run`+`ledger-replay`+`local-suite`, coverage naming
-  commit + NT range passed. Rendered on CLI/API/MCP with label
-  `local-verified`.
+  commit + NT range passed **and the words `self-produced evidence`**
+  (r6 P1-11). Rendered on CLI/API/MCP with label `local-verified`.
+  Trust-root (a) human kernel review is recorded as `human-review`
+  evidence for the kernel commit, or stated as a trust-root
+  assumption with no evidence — never implied. Anchor integrity
+  mechanism (DF-009) is trust-root item (f), upgraded from location.
 - AT-021.2: Attempt agent-issued `governed-e2e` claim over
   self-produced evidence without independent human → rejected per
   DF-007 (NT-17/19 shape).
@@ -2181,28 +2706,29 @@ proof. This ADR states what is trusted, by whom, and how trust transfers.
 
 ## 22. Consolidated open decisions for Patrik (in blocking order)
 
-Defaults are chosen so approval can be wholesale; override by exception.
+r6: defaults are proposals; approval is per-ADR sub-tap as amended,
+never wholesale-default. Order harmonized with r5 synthesis §4.
 
-| # | Decision | Default in this set | Blocks |
+| # | Decision | r6 text until tapped | Blocks |
 |---|---|---|---|
-| 1 | Category set v1 incl. `kernel` (5) vs original 4; freshness 7d/30d/24h | 5 categories, windows as DF-003 | P0 build |
-| 2 | Scope labels: five structured vs binary packaging/live | Five (DF-001) | P0 build |
-| 3 | Designated humans beyond Patrik for live issuance | None; claims wait (DF-007) | First live claim |
-| 4 | Anchor home for ledger head digest | private-agents + public repo (DF-009) | P0 gate |
-| 5 | PGlite until P3 vs server Postgres day one; daemon host | PGlite local, daemon on dashboard VM (DF-014/015) | P0 build |
-| 6 | Pinned GitHub credential ref + scopes | `vault:github/patrik-main`, scopes TBD (DF-006) | P2 |
-| 7 | Vault choice for secret refs | OS keychain on daemon host (DF-019) | P2 |
-| 8 | Cap default numbers | 1800s / 200k tok / 2 retries / 2 parallel / net none (DF-020) | P2 |
-| 9 | Seed PRD scope P0–P1 exact vs P0–P3 aspirational | P0–P1 exact + STAGE nodes (DF-011) | P1 |
-| 10 | Log/screenshot retention | Keep forever, content-addressed (DF-002) | Storage cost |
-| 11 | Dockflow = target or parallel | Headless-first either way (DF-013) | P3 panel |
-| 12 | Local model hardware (s002 no-POST) | Unresolved; P0/P1 need no model (plan R2) | P2 entry |
+| 1 | **Live issuability (P0-4): option (a)/(b)/(c)**, incl. designated humans beyond Patrik | `web-ux`/`governed-e2e` specified but unissuable solo; recommendation (c) web-ux, (a)-stated governed | DF-003/007 text, first live claim, governed-e2e gate/demo |
+| 2 | Five scope labels + category table §3.3, incl. `packaging` strength (local proof vs `installable`/v2) and freshness (kernel 7 vs 30d) | Five labels; ADR packaging; 24h/7d/30d | P0 build |
+| 3 | Anchor signing key holder + home (mechanism, DF-009) | Unsigned export, labelled unanchored | P0 gate tamper-evidence claim |
+| 4 | Storage mode after PGlite role/trigger spike (P1-7) | Permission NTs scoped to server mode | P0 build mode |
+| 5 | Pinned GitHub credential ref + scopes | `vault:github/patrik-main`, scopes TBD (DF-006) | P2 |
+| 6 | Vault choice for secret refs | OS keychain on daemon host (DF-019) | P2 |
+| 7 | Cap numbers after hardware probe | Placeholder, unapproved (DF-020) | P2 |
+| 8 | Seed PRD scope P0–P1 exact vs P0–P3 aspirational | P0–P1 exact + STAGE nodes (DF-011) | P1 |
+| 9 | Log/screenshot retention | Keep forever, content-addressed (DF-002) | Storage cost |
+| 10 | Dockflow = target or parallel | Headless-first either way (DF-013) | P3 panel |
+| 11 | Local model hardware (s002 no-POST) | Unresolved; P0/P1 need no model | P2 entry |
 
 ## 23. P0 gate restated as kernel claim
 
 P0 is done when a `kernel` category claim can be issued with:
 
-- `invariant-run` evidence: NT-01..NT-36, NT-39..NT-46 green (DF-005),
+- `invariant-run` evidence: NT-01..NT-36, NT-39..NT-46, NT-49..NT-86
+  green except phase-frozen rows (DF-005),
   mutation checks AT-005.1/AT-009.3/AT-017.1 demonstrated;
 - `ledger-replay` evidence: fresh-DB replay reproduces projection digest,
   anchored head matches (AT-009.1);

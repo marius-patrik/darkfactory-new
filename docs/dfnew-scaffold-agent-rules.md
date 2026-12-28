@@ -21,6 +21,18 @@ evidence, never a name; fail-closed per unit, partial convergence
 reported honestly; seed = factory builds itself, after a hand-built
 kernel small enough to trust.
 
+**Presupposition warning (r6):** this scaffold names claim categories,
+scope labels, a demo arc and fixture shapes before the ADR taps that
+decide them (canonical tap list: `slop-alignment-index.md` §2). Those
+mentions are placeholders pending taps, not ratified scope; if Patrik
+picks different categories/labels/arc, README/MATURITA/fixtures/CI
+rewrite in the same commit as the tap record. The detail below must
+not create sunk-cost pressure to ratify what it assumes. Scaffold
+wholesale is tapped after the DF ADRs; the **DF build gate is a
+separate tap after that** (first commit/push, local-commit
+pre-authorization, branch protection) — never inferred from ADR
+approval or from the slop build gate.
+
 Ordering law: **truth machinery before autonomy.** P0 kernel of truth
 (no agents) → P1 PRD compiler + gates G0–G3 (no code-writing agents) →
 P2 sandboxed execution (agents enter, caged) → P3 fleet + Dockflow panel
@@ -34,7 +46,7 @@ evidence doesn't cover.
 | Layer | Choice | Why / rejected |
 |---|---|---|
 | Language | **TypeScript on Bun** | See justification below |
-| DB | Postgres 17 canonical; PGlite embedded local dev, real PG server multi-process | Decided (plan §3). SQLite rejected (concurrency/JSONB). JSON ledger = degraded label only, never canonical |
+| DB | Postgres 17 canonical; **one store implementation in P0** (tap decides PGlite-embedded vs server PG; proposed default PGlite for P0 local claims) | SQLite rejected (concurrency/JSONB). JSON ledger = degraded label only, never canonical. Second impl added only when a multi-process claim needs it; role-revocation/fsync claims are made only for an impl that actually provides them, labelled per impl — "same SQL" does not make embedded and server stores equivalent |
 | Queue | Postgres `SKIP LOCKED` jobs table | No Redis/Temporal infra yet |
 | Validation | Zod from one registry → TS types + JSON Schema + DB checks | Hand-duplicated types drift; drift = false-green surface |
 | Sandbox | Git worktree + Docker/Podman container per run, capability network policy | Bare host exec unsafe; Firecracker ops cost later (P5 spike, not dependency) |
@@ -106,22 +118,30 @@ darkfactory-new/
   package.json            # scripts only: dev/test/verify/typecheck/ci
   bun.lock                # committed; pins are evidence
   tsconfig.json           # strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes
-  .gitignore              # node_modules, .df-data/, *.db, .env*, worktrees/
+  .gitignore              # node_modules, .darkfactory-data/, generated/, *.db, .env*, worktrees/
   .editorconfig
-  AGENTS.md               # §3 rules verbatim-short; every agent reads first
+  AGENTS.md               # GENERATED projection of §3 (hash-checked, never hand-edited); every agent reads first
+  LICENSE                 # pending naming/public tap; absent = not yet licensed, say so
+  SECURITY.md             # pending public tap; disclosure route before first push
   README.md               # thesis, phase map, honest scope, claim categories
   MATURITA.md             # demo arc (plan §6), defense Q&A, limitations first-class
   .github/workflows/ci.yml  # §5; inert until Patrik pushes
   .gitleaks.toml          # §5 secret scan config, from first commit
   src/
     cli.ts                # `df` multicall dispatch ONLY, no business logic
+    client/               # P0: client protocol package — the ONLY runtime
+                          #     import surfaces use to reach the daemon
     daemon/               # P0: sole DB/ledger owner, schema-hash handshake,
-                          #     SKIP LOCKED job loop, client protocol
+                          #     SKIP LOCKED job loop (only once P0 jobs exist),
+                          #     server side of client protocol
     kernel/               # P0: claim/evidence types+verifier, category table,
-                          #     state machines (PRD/node/task/run/claim/gate/fleet),
-                          #     identity binding, capability grants
+                          #     identity binding, capability grants, kernel/types
+                          #     (pure shared types, type-only imports elsewhere).
+                          #     State machines land with their producer phase
+                          #     (claim/gate P0; PRD/node/task P1; run P2; fleet
+                          #     P3) — no dead machinery stubbed early
     ledger/               # P0: append-only hash-chained events, replay verifier
-    store/                # P0: Store interface, PGlite impl, PG impl, DDL/migrate
+    store/                # P0: Store interface + ONE impl (tap, §1), DDL/migrate
     registry/             # P0: function registry (one registry -> projections),
                           #     exposure declarations, default-deny factory writes
     prd/                  # P1: schema, deterministic compiler -> IR, node kinds
@@ -144,15 +164,27 @@ darkfactory-new/
     surfaces/             # P0 CLI/API/MCP projections; P3 TUI/webhooks/workers;
                           #     Dockflow panel lives in Dockflow, consumes API/MCP
     verify/               # all phases: negative-test harness, drift tests,
-                          #     invariant mutation checks (P4), report types
+                          #     invariant mutation checks (P4), report types.
+                          #     Own entry (verify/main.ts); excluded from
+                          #     daemon/surface bundles; nothing imports it
   prd/
     factory.prd.*         # P1: factory's own seed PRD (hand-written; scope = plan §9.4)
-  fixtures/               # must-refuse / must-catch, independently authored (§3.2)
-    refuse-mock-as-live.*  refuse-scope-elision.*  refuse-silent-fallback.*
-    refuse-write-outside-allow.*  planted-drift.*  ineligible-repo-*/
+  fixtures/
+    sealed/               # V-owned must-refuse / planted-drift (§3.2)
+      refuse-mock-as-live.*  refuse-scope-elision.*  refuse-silent-fallback.*
+      refuse-write-outside-allow.*  planted-drift.*
+    live/                 # E-owned live-category fixtures (P2)
+      ineligible-repo-*/
+  generated/              # GITIGNORED deriver output: IR, skeleton, contracts,
+                          # task plan. Home for generated files; never hand-edited
+  generated.lock.json     # committed: input hash + generator version + output
+                          # hashes (the three-way-conflict base, INV-F10)
   tests/
     kernel-negative.test.ts   # fix.md §3 negative tests 1-12, written FIRST (P0)
     ledger-replay.test.ts     claim-projections.test.ts
+    daemon-handshake.test.ts  store.test.ts        # S-owned
+    registry-exposure.test.ts                     # R-owned
+    identity-degradation.test.ts                  # K-owned
     prd-compile.test.ts       gates.test.ts        reconcile.test.ts
     executor-sandbox.test.ts  fleet-isolation.test.ts  parity.test.ts
   scripts/
@@ -169,10 +201,17 @@ Scaffold rules:
 
 - **No `utils/` junk drawer.** Shared code goes in the lowest folder
   that owns the concept, or it doesn't exist yet.
-- **Generated files regenerable, never hand-edited** (INV-F10): skeleton/
-  contract output hash-detected; human edit = three-way conflict, never
-  silent overwrite. Generated output not committed except `evidence/`
-  packets, lockfile, and the seed PRD.
+- **Generated files regenerable, never hand-edited** (INV-F10): deriver
+  output (IR/skeleton/contracts/task plan) lives in gitignored
+  `generated/`; the committed base CI diffs against is
+  `generated.lock.json` (input hash + generator version + output
+  hashes). CI regenerates and compares hashes to the lock; a lock
+  change that does not match regeneration, or a hand-edited file in
+  `generated/` whose hash differs from the lock, = three-way conflict,
+  never silent overwrite. Committed exceptions are only `evidence/`
+  packets and `bun.lock`; the seed PRD is hand-written input, not
+  generated output. `AGENTS.md` is the one committed generated
+  projection (of §3), hash-checked the same way.
 - **Secrets are refs only** (INV-F11): no secret values in repo, PRD, IR,
   ledger, logs, or evidence packets — ever. Public repo (plan R8):
   nothing copied from `private-agents` harnesses/transcripts, where
@@ -181,10 +220,12 @@ Scaffold rules:
 - **No `.df` config in app phase** (voided 2026-12-27); parameters are
   registry data until framework phase decides `.df` syntax. `df` CLI
   prefix reserved for factory; `slop` CLI separate.
-- Line budget per phase declared in its gate packet; over = scope leak
-  named in report, not silently absorbed. (No invented global number:
-  P0 kernel should be small enough to trust — if it isn't, that's the
-  finding.)
+- Line budget per phase declared **at phase entry** (Integrator
+  proposes, Patrik taps, recorded in the entry packet) — a budget first
+  announced in the exit packet that measures it constrains nothing.
+  Over = scope leak named in report, not silently absorbed. (No
+  invented global number: P0 kernel should be small enough to trust —
+  if it isn't, that's the finding.)
 
 ### 2.1 Package boundaries (folder = package, enforced by imports)
 
@@ -192,40 +233,50 @@ Imports flow down only, never sideways-up, no cycles. CI checks this
 (§5); a cycle is a build failure, not a style note.
 
 ```
-cli.ts ──▶ surfaces ──▶ registry ──▶ kernel ──▶ ledger ──▶ store(interface)
-  │           │            ▲            ▲                      ▲
-  │           ▼            │            │                      │
-  └────▶ daemon ───────────┴── prd/gates/derive/reconcile ────┘
+cli.ts ──▶ surfaces ──▶ client ──▶ (daemon RPC) daemon ──▶ registry ──▶ kernel ──▶ ledger ──▶ store(interface)
+                              prd/gates/derive/reconcile ──▶ kernel, store/interface
               executor ──▶ models, github, kernel (capabilities only)
               fleet ──▶ reconcile, github, kernel
               evidence-producers ──▶ kernel (record only), executor/fleet outputs
-              verify ──▶ everything (read/execute only); nothing imports verify/
+              verify/main.ts ──▶ everything (read/execute only); NOTHING imports verify/
 ```
+Surfaces are daemon **clients**: their only runtime path to state is
+`client/` RPC. Registry/kernel imports from surfaces are **type-only**
+(descriptor/claim shapes, erased at runtime; `boundaries.ts` enforces
+`import type`). Registry execution happens in the daemon, so
+single-writer ownership cannot be bypassed in-process. Parity evidence
+at every phase means the same action through the daemon protocol per
+surface — in-process calls are not parity evidence, P0 included.
+Shared types live in `kernel/types` (pure types, no logic); there is
+no `utils/` and no other shared-types home.
 
 | Boundary | Owns | May import | Must never import |
 |---|---|---|---|
 | `kernel/` | Claim/evidence types, category table, verifier, state machines, identity, capabilities. **The contract.** | `ledger/` types, `store/interface` | surfaces, executor, models, github, any renderer |
 | `ledger/` | Hash-chained append, replay | `store/interface` | kernel logic (events are data), surfaces |
-| `store/` | Store interface, PGlite + PG impls, DDL/migrate | nothing in `src/` except shared types | kernel, surfaces, executor |
-| `registry/` | Function registry, exposure, projection generation | `kernel/` | store impls, surfaces (surfaces consume registry) |
+| `store/` | Store interface, one P0 impl (tap), DDL/migrate | `kernel/types` **type-only** | kernel logic, surfaces, executor |
+| `registry/` | Function registry, exposure, projection generation (executes in daemon) | `kernel/` | store impls, surfaces |
 | `daemon/` | Single-writer ownership, job loop, handshake | kernel, ledger, store, registry | surfaces' rendering, Dockflow anything |
+| `client/` | Client protocol: request/response shapes, handshake client | `kernel/types` type-only | store, kernel logic, surfaces' rendering |
 | `prd/` `gates/` `derive/` `reconcile/` | Compiler→IR, G0–G3, derivers, diff | kernel, store/interface | executor, models (P1 has no agents — enforce structurally) |
 | `executor/` | Worktree/container, `allow_write`, caps, checkpoints | kernel (capability/claim types), models, github | store impls, ledger writes except via daemon API |
 | `models/` | Local gateway, typed decisions | kernel types | github, store, surfaces; **any network egress to non-local endpoints** |
 | `github/` | Adapter, identity binding | kernel types | store, models; raw token handling outside identity binding |
 | `evidence-producers/` | Live evidence per category | kernel (record), executor/fleet outputs | claim issuance for own evidence (INV-F5 independent issuer) |
 | `fleet/` | Per-repo lanes, `n/N` | reconcile, github, kernel | executor internals |
-| `surfaces/` | CLI/API/MCP/TUI/webhook projections | registry, kernel types | store impls (daemon mediates), executor internals |
+| `surfaces/` | CLI/API/MCP/TUI/webhook projections | `client/` runtime; registry descriptors + kernel **type-only** | store impls, registry/kernel runtime, executor internals |
 | `verify/` | Negative/drift/mutation harness, report types | all (read/execute) | — but nothing imports `verify/` |
-| `cli.ts` | Dispatch + exit codes | surfaces, verify | business logic of any kind |
+| `cli.ts` | Dispatch + exit codes | surfaces only (verify has its own entry) | business logic, `verify/` |
 
 Structural phase enforcement: P1 packages *cannot* import `executor/` or
 `models/` because those folders don't exist yet; P0 cannot import `prd/`.
 Phase order is a compile error if violated, not a convention.
 
-Frozen contracts (phase entry, integrator writes, then locked):
+Frozen contracts (phase entry, integrator writes, **V reviews
+independently** — contract author never sole reviewer of own contracts;
+affected lane owners sign — then locked):
 P0 — claim/evidence/category types, ledger event shape, store interface,
-registry shape, identity/capability shape. P1 — PRD schema + IR shape,
+registry shape, identity/capability shape, client protocol shape. P1 — PRD schema + IR shape,
 gate finding/question types, task-plan shape. P2 — executor run record,
 model-gateway decision types, evidence-producer record shapes. Change
 after lock = contract-change protocol (§3.3).
@@ -252,15 +303,15 @@ one named agent throughout.
 
 | Lane | Phase | Writes only | Reads |
 |---|---|---|---|
-| **K — Kernel/ledger** | P0 | `src/kernel/`, `src/ledger/`, `tests/kernel-negative.test.ts`, `tests/ledger-replay.test.ts` | plan, fix.md §2–3 |
-| **S — Store/daemon** | P0 | `src/store/`, `src/daemon/` | kernel types (locked) |
-| **R — Registry/surfaces** | P0, P3 | `src/registry/`, `src/surfaces/`, `tests/claim-projections.test.ts`, `tests/parity.test.ts` | kernel + registry contracts |
+| **K — Kernel/ledger** | P0 | `src/kernel/`, `src/ledger/`, `tests/kernel-negative.test.ts`, `tests/ledger-replay.test.ts`, `tests/identity-degradation.test.ts` | plan, fix.md §2–3 |
+| **S — Store/daemon** | P0 | `src/store/`, `src/daemon/`, `tests/daemon-handshake.test.ts`, `tests/store.test.ts` | kernel types (locked) |
+| **R — Registry/surfaces** | P0, P3 | `src/registry/`, `src/surfaces/`, `src/client/`, `tests/claim-projections.test.ts`, `tests/parity.test.ts`, `tests/registry-exposure.test.ts` | kernel + registry contracts |
 | **C — PRD compiler/gates** | P1 | `src/prd/`, `src/gates/`, `tests/prd-compile.test.ts`, `tests/gates.test.ts`, `prd/factory.prd.*` (draft; Patrik approves scope) | kernel types |
-| **D — Derive/reconcile** | P1, P3 | `src/derive/`, `src/reconcile/`, `src/fleet/`, `tests/reconcile.test.ts`, `tests/fleet-isolation.test.ts` | IR contract |
+| **D — Derive/reconcile** | P1, P3 (+P4 fleet/self-host lanes with X) | `src/derive/`, `src/reconcile/`, `src/fleet/`, `generated.lock.json`, `tests/reconcile.test.ts`, `tests/fleet-isolation.test.ts` | IR contract |
 | **X — Executor/models/github** | P2 | `src/executor/`, `src/models/`, `src/github/`, `tests/executor-sandbox.test.ts` | kernel capability types, task-plan contract |
-| **E — Evidence producers** | P2 | `src/evidence-producers/`, `fixtures/` (live-category fixtures) | category table (locked) |
-| **V — Verify/docs** | all | `src/verify/`, `README.md`, `MATURITA.md`, `docs/`, sealed fixtures (§3.2) | everything |
-| **Integrator** | all | `src/cli.ts`, `package.json`, `tsconfig.json`, `.github/`, `.gitleaks.toml`, `scripts/`, `AGENTS.md`, `evidence/` | everything |
+| **E — Evidence producers** | P2 | `src/evidence-producers/`, `fixtures/live/` | category table (locked) |
+| **V — Verify/docs** | all | `src/verify/`, `README.md`, `MATURITA.md`, `docs/`, `fixtures/sealed/` (§3.2), maturita metrics/one-pager/recording prep | everything |
+| **Integrator** | all | `src/cli.ts`, `package.json`, `tsconfig.json`, `.github/`, `.gitleaks.toml`, `scripts/`, `evidence/` | everything |
 
 - Nobody edits another lane's files. Need a change there → request to
   owner lane with exact diff intent; owner applies or refuses with reason.
@@ -292,8 +343,12 @@ one named agent throughout.
   exit code, counts (tests run/skipped, repos `n/N`, traces), commit SHA,
   digests where applicable. "Works", "should work", screenshots alone =
   not done. A claim record's scope *is* the status (plan §10).
-- **Category-stamp every claim.** v1 categories (proposed, Patrik
-  confirms — plan §9.1): `packaging`, `fleet`, `governed-e2e`, `web-ux`.
+- **Category-stamp every claim.** v1 categories (proposed, Patrik tap
+  pending — canonical tap 6): `kernel`, `packaging`, `fleet`,
+  `governed-e2e`, `web-ux` (`kernel` = local-verified only, never
+  dressed as packaging/live). Scope labels likewise pending that tap
+  (five labels vs binary); fixtures/CI encode whichever is tapped,
+  rewritten same commit.
   `local-suite` evidence kind type-cannot satisfy live categories.
   Never bare ✓, never "done" without scope. `unverified` / `partial` /
   `ineligible-*` are visible, allowed states — hiding them isn't.
@@ -306,12 +361,22 @@ one named agent throughout.
   scope elision, silent identity fallback, write outside `allow_write`,
   network egress) is a failure, same weight as a crash.
 - **Independent fixtures.** Must-refuse/planted-drift fixtures authored
-  by V (or an agent who didn't write the mechanism), sealed until verify
-  runs. A planted failure the mechanism author planted proves the harness
+  by V (or an agent who didn't write the mechanism) in
+  `fixtures/sealed/`, sealed until verify runs. Honesty bound: V/E/K/
+  Integrator are same-model-family agents under one operator — sealing
+  is a workflow control, not independence; claims must not word it as
+  independent verification. A planted failure the mechanism author planted proves the harness
   catches that plant, nothing more (slop R4).
 - **Independent issuer** (INV-F5): evidence producer never issues its own
   live claim; builder agent never approves its own gate. No self-approval,
-  human or agent.
+  human or agent. Until a second identity/GitHub App exists, live
+  categories requiring independence (incl. `governed-e2e`) are
+  **unissuable solo** and labelled so — issuer lane is unowned until
+  that tap, not silently Patrik-reviewing-himself. Likewise builder
+  agents act under Patrik's reused GitHub identity: PR author /
+  reviewer-of-record / merger collapse to one identity, so Integrator
+  review and branch protection are advisory process, **not** an
+  independence control; never word them as one.
 - **UI acceptance = Patrik's screen.** Headless snapshot/parity test is
   evidence, not acceptance. Dockflow panel gate stays "unverified in
   Patrik's view" until he approves a plan + inspects a claim live (P3 gate).
@@ -340,12 +405,18 @@ one named agent throughout.
   integrator + affected lane owners agreeing in writing in `evidence/`,
   all lanes re-running tests, fixtures regenerated in same commit.
   No drive-by contract edits inside a feature commit.
-- **Fallback triggers timeboxed, not debated:** PGlite-under-Bun, MCP SDK,
-  Docker/Podman availability, local-model runtime — each ≤30 min smoke at
-  phase entry; fail → named fallback (Node daemon / hand JSON-RPC /
-  other container runtime / blocked-on-hardware), decision in `evidence/`
-  + README honest-scope. Fallback taken ≠ failure; hiding it = failure;
-  claim downgraded in same commit.
+- **Fallback triggers timeboxed, owned, priced:** PGlite-under-Bun
+  (S), MCP SDK (R), Docker/Podman availability (X), local-model
+  runtime (X) — each ≤30 min smoke at phase entry, ≥2 h total across
+  phase entries, counted in the phase budget. Fail → named fallback
+  (Node daemon / hand JSON-RPC / other container runtime /
+  blocked-on-hardware), decision in `evidence/` + README honest-scope.
+  A fallback that invalidates tree/lockfile/scripts/registry
+  generation (Node daemon, hand JSON-RPC) is a **re-scaffold decision
+  needing a Patrik tap**, not a smoke verdict; hand JSON-RPC must
+  still generate its tool table from the registry or the parity claim
+  downgrades same commit. Fallback taken ≠ failure; hiding it =
+  failure; claim downgraded in same commit.
 - **Scope-creep hard stop:** slop/framework/harness/model work, `.df`,
   TSX/Rune codegen, knowledge graph, multi-repo fan-out planning = P5,
   each needs own ADR + spike kill criteria before build (plan §10).
@@ -373,6 +444,61 @@ never edit history (ledger rule applied to ourselves). From P2, packets
 are themselves claim/evidence records in the system where possible —
 the factory's own gates are its first consumer.
 
+### 3.5 Lane cap, caps, and duration honesty (r6)
+
+- **Lane cap is 2 build lanes, not 4.** Nine roles exist; dependency
+  order collapses them (P0: K, then S+R; P1: C then D; P2: X∥E; P3:
+  D∥R + Percy-side panel; P4: D+X). Any schedule importing a
+  4-builder assumption overstates DF throughput ≥2× before
+  integration. X in P2 (executor+models+github+sandbox tests) is the
+  critical path; name it so.
+- **Two serial bottlenecks, priced as queues:** the Integrator (all
+  frozen contracts, cli/config/CI/scripts/evidence, every PR review,
+  path-scope enforcement — if the same integrator serves slop, slop
+  and DF are one queue with two labels) and Patrik (every ADR sub-tap,
+  per-phase merge gates, G0–G3 answers, plan approval, 3 touches per
+  P2 factory task: two human gates + merge, panel acceptance,
+  rehearsals). Factory throughput = Patrik's tap latency; the
+  2-parallel executor cap does not change that.
+- **Previously unowned work now has named owners or an explicit
+  unowned label:** P4 self-hosting = D+X; maturita metrics mining /
+  one-pager / recording / rehearsal = V + Patrik; hardware probe
+  (s002/desktop/Mac qualification) = X; Dockflow panel implementation
+  = Percy (coordinate-only, external dependency); independent issuer
+  for live claims = **unowned until second-identity/App tap**;
+  CERMAT/school verification = Patrik. Unowned defaults to the two
+  bottlenecks — say so in every schedule.
+- **No duration, no date.** No DF document prices any phase or gate
+  latency; gates are strictly sequential P0→P4, so total = Σ phase
+  durations + Σ gate/merge latencies, and none of those numbers
+  exists yet. Therefore **no date is licensed** by this scaffold —
+  not "tomorrow", not a demo lock, not spring-2027 readiness — until
+  durations with named owners (incl. P4, maturita, hardware, Patrik
+  gate latency, and pre-reading: the DF alignment set alone is
+  ~8.5k lines ≈ 2.8 h careful reading) are written and tapped.
+  "Dates dead, quality first" collides with the one date that is not
+  dead (the defense, still unverified); the maturita arc therefore
+  carries tier A/B/C fallbacks instead of a schedule promise
+  (`maturita-arc-unified-r4.md` §2, r6 retime). The cut order is a
+  small squeeze valve (never-cut ≈ all of P0 + P2 core); squeeze
+  mostly means scope-tier drop, not compression.
+- **Cap semantics — one definition (factor-3 resolved):** caps are
+  **per task, aggregate across all attempts**. Proposed defaults
+  (numbers unratified, probe-gated, Patrik tap): 1800 s wall **total**,
+  200k tokens **total** (input+output, all attempts counted), 2
+  retries **inside** that budget, 2 parallel tasks, network none.
+  Envelope: one task ≤30 min / ≤200k tokens worst case; two parallel
+  ≤400k concurrent. Retries cannibalizing the same budget is the
+  intended hard stop. The alternative (per attempt: 90 min / 600k per
+  task, 1.2M concurrent) exists only if Patrik explicitly taps that
+  3× envelope — the words "per task/run" must never appear again.
+  Whether 200k binds depends on input re-sends vs measured local
+  throughput (1800 s × ~20 tok/s ≈ 36k output); cap **numbers** and
+  any P2 duration wait for the hardware probe. ADR-03/PRD wording
+  must be amended to this definition by their lanes (noted in
+  `dfnew-r6-schedule-fix-report.md`); until then this section is the
+  proposed canonical semantics, pending tap.
+
 ## 4. Branch / PR rules
 
 - `main` is protected once Patrik enables it (proposed settings, his
@@ -396,14 +522,21 @@ the factory's own gates are its first consumer.
   branch only.
 - Commit per gate, message = gate + scoped claims. Contract changes in
   own commit, never folded into feature commits (§3.3).
-- Generated-file diffs in PR must be reproducible: CI regenerates and
-  diffs (INV-F10/F12); hand-edited generated file = PR blocked.
+- Generated output is not in PRs (gitignored `generated/`); PRs carry
+  `generated.lock.json` changes only, and CI regenerates + hash-diffs
+  against the lock (INV-F10/F12). Lock mismatch or hand-edited
+  generated file = PR blocked.
 
 ## 5. CI gates (`.github/workflows/ci.yml`, planned — inert until push)
 
 Local equivalent `bun run verify:ci`, same steps same order — CI must
 never be the first place a gate runs. Fail-closed: any step red = merge
-blocked, no override without Patrik; skipped job = failed gate, named.
+blocked, no override without Patrik. **Phase-scoped job sets:** each
+phase declares its applicable job set at phase entry (in `ci.yml` +
+entry packet); a skipped job **within the applicable set** = failed
+gate, named. Not-yet-applicable jobs (8 P1+, 9 P2+, 10 P3+) are absent,
+listed in the evidence packet as `not-applicable-phase` — never
+reported as skipped or passed.
 
 | # | Job | Gate |
 |---|---|---|
@@ -411,7 +544,7 @@ blocked, no override without Patrik; skipped job = failed gate, named.
 | 2 | `typecheck` | `tsc --noEmit` strict; zero errors, zero `@ts-ignore`/`any`-escape without linked issue + expiry |
 | 3 | `boundaries` | Import-DAG check §2.1 (`scripts/boundaries.ts`); cycle/forbidden/phase-early import = fail |
 | 4 | `unit` | `bun test` all lanes; executed count > 0 asserted; skips enumerated, skip ≠ pass |
-| 5 | `negative` | fix.md negative tests 1–12 + every `fixtures/refuse-*` refused with reason; success-on-refusal = fail. Grows per phase, never shrinks |
+| 5 | `negative` | fix.md negative tests 1–12 + every `fixtures/sealed/refuse-*` refused with reason; success-on-refusal = fail. Grows per phase, never shrinks |
 | 6 | `ledger-replay` | Replay reconstructs state from ledger alone on fresh DB (PGlite in CI; PG service job when multi-process claims made); hash-chain verifies; tampered-event fixture caught |
 | 7 | `projection-drift` | Claim scope renders identically on CLI JSON / API / MCP (P3: +TUI/panel fixture); any elision = fail (plan R1) |
 | 8 | `determinism` | Same PRD input → byte-identical IR; derivers regenerate clean diff (INV-F12/F10). P1+ |
@@ -419,10 +552,12 @@ blocked, no override without Patrik; skipped job = failed gate, named.
 | 10 | `fleet-isolation` | Empty/archived/no-ref/conflicting repos classified `ineligible-*`/fail-closed per repo, batch never crashes, counts exact `n/N`. P3+ |
 | 11 | `hygiene` | Lockfile committed + frozen install; no TODO/FIXME without owner+date; line-count vs phase budget reported; SBOM/license check on packaging claim path |
 
-- Matrix: Linux CI primary. Windows/macOS determinism job for
-  hash/canonical bytes if available (CRLF/path-separator leaks are a
-  known determinism trap, slop R14); Patrik's machines verified live,
-  not by CI claim.
+- Matrix: Linux CI primary. Determinism claim wording is **Linux CI +
+  named Patrik-machine verification** unless/until a Windows/macOS
+  matrix job is actually funded and running (CRLF/path-separator leaks
+  are a known trap, slop R14) — an "any OS" requirement with an
+  optional test is not claimed. PRD NFR wording must match (noted for
+  PRD lane; this file does not edit the PRD).
 - Artifacts per run: verify report, drift/escape counterexample if any,
   evidence packet. In-repo packets are durable record; CI artifacts are
   convenience.
@@ -453,16 +588,24 @@ message). No phase is done because an agent says so.
 
 ## 7. Open decisions blocking scaffold (Patrik, plan §9 order)
 
-1. Claim categories v1 = `packaging`/`fleet`/`governed-e2e`/`web-ux`? (P0)
-2. Build go itself + local-commit pre-authorization + branch-protection
-   settings at first push. (scaffold)
-3. Cap defaults: per-run wall-clock / tokens / retries numbers. (P2)
+1. Claim categories v1 incl. `kernel`? Scope labels five vs binary?
+   Freshness windows? (P0, canonical tap 6)
+2. **DF build gate as its own tap** (after DF ADRs + PRD/contracts/
+   scaffold wholesale; distinct from slop build gate): build go +
+   first commit/push terms + local-commit pre-authorization +
+   branch-protection settings. (scaffold)
+3. Cap semantics per §3.5 (per-task aggregate) in words now; cap
+   numbers only with hardware-probe data. (P2)
 4. Local model hardware: fix s002, use desktop/Mac, or revisit
    local-only with eyes open? (P2 entry — see risks file)
 5. Seed PRD scope: P0–P1 exact (recommended) vs P0–P3 aspirational
    with STAGE nodes. (P1)
 6. Dockflow = ratified target or parallel? (P3 panel; plan works either way)
-7. Maturita demo scope lock date — P2 demoable or fallback recording. (§6 plan)
+7. Maturita demo scope lock date + tier A/B/C acceptance — per-beat
+   phase map in maturita arc §2 r6 retime; 5:00 combined arc withdrawn.
+8. P0 store impl: PGlite vs server Postgres, one only (§1). (P0)
+9. Second identity / GitHub App timing — blocks live-claim issuance,
+   not P0. Until then `governed-e2e` unissuable solo, labelled.
 
 Until 1–2 land: this file + risks file are the whole deliverable.
 Nothing scaffolded.
